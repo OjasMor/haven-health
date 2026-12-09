@@ -1,0 +1,843 @@
+// Ask Haven: the conversation. Who it is about, attachments (drag and drop too), the
+// emergency card first, a status line while Haven reads, the answer streamed in two parts
+// with source chips, the answer card, and the second-look mark.
+
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { api, fileUrl } from "../api/client";
+import { chipFromImport, AttachButton, AttachmentChips, attachmentWords, pastedFiles, takeHandoff, useChatAttachments, whoseRecords, type ChatAttachment } from "../components/Attach";
+import type { AnswerCard, Conversation, Emergency, Import, Member, Message, SecondLook, SourceRef, Suggestion, Visit } from "../api/types";
+import { FOCUS_ASK_EVENT } from "../app/Frame";
+import { footerLine, useApp } from "../app/state";
+import { AnswerBody, AnswerCardView, EmergencyCard, SecondLookMark, useChipContext } from "../components/Answer";
+import { Avatar, FamilyGlyph, WhoSwitcher } from "../components/Avatar";
+import { Icon, type IconName } from "../components/Icon";
+import { Button, IconButton, Notice, Working } from "../components/ui";
+import { firstName, isoDate, possessive, shortDate, today, whenShort } from "../lib/format";
+import { errorWords, toApiError, useResource } from "../lib/hooks";
+import { navigate, type Route } from "../lib/router";
+import { UnlockCard } from "./Family";
+import { GettingReady } from "../components/GettingReady";
+
+interface Turn {
+  key: string;
+  user: { content: string; attachments: ChatAttachment[] };
+  answer: LiveAnswer;
+}
+
+interface LiveAnswer {
+  emergency: Emergency | null;
+  sources: SourceRef[];
+  member: Member | null;
+  status: string | null;
+  text: string;
+  summary: AnswerCard | null;
+  secondLook: SecondLook | null;
+  checking: boolean;
+  error: string | null;
+  /** "locked": the person's profile is locked; offer Unlock instead of Try again. */
+  errorCode?: string | null;
+  /** Who the question was sent about (member_id), to notice when Haven answers about someone else. */
+  askedFor?: string | null;
+  /** "Answering about Rosa" / "… the whole family", from brain's status line. */
+  switchNote?: string | null;
+  /** A file sent with the question that Haven is still reading before it answers. */
+  waitingFor?: string | null;
+  done: boolean;
+  stopped: boolean;
+}
+
+
+const blank = (): LiveAnswer => ({
+  emergency: null,
+  sources: [],
+  member: null,
+  status: null,
+  text: "",
+  summary: null,
+  secondLook: null,
+  checking: false,
+  error: null,
+  done: false,
+  stopped: false,
+});
+
+/** The more serious of two cards: never step down from "emergency" to "urgent". */
+function worse(a: Emergency | null, b: Emergency | null): Emergency | null {
+  if (!a) return b;
+  if (!b) return a;
+  return a.level === "emergency" && b.level === "urgent" ? a : b;
+}
+
+/** Saved messages as turns. The emergency card is stored on the user message (and may be
+ *  on the answer too): it shows whenever the conversation does, answer or not. */
+export function fromSaved(messages: Message[]): Turn[] {
+  const turns: Turn[] = [];
+  for (const m of messages) {
+    if (m.role === "user") {
+      turns.push({
+        key: m.id,
+        user: {
+          content: m.content,
+          attachments: m.attachments.map((id) => ({ key: id, kind: "image", name: "Photo", url: fileUrl(id), file_id: id, import_id: null, state: "ready", member: "" })),
+        },
+        answer: { ...blank(), emergency: m.emergency ?? null, done: true },
+      });
+    } else {
+      const last = turns[turns.length - 1];
+      const prev = last && !last.answer.text ? last.answer.emergency : null;
+      const a: LiveAnswer = {
+        ...blank(),
+        emergency: worse(prev, m.emergency ?? null),
+        sources: m.sources,
+        text: m.content,
+        summary: m.summary ?? null,
+        secondLook: m.second_look ?? null,
+        done: true,
+      };
+      if (last && !last.answer.text) last.answer = a;
+      else turns.push({ key: m.id, user: { content: "", attachments: [] }, answer: a });
+    }
+  }
+  return turns;
+}
+
+// ---------------------------------------------------------------- conversation list
+
+function ConversationList({
+  conversations,
+  activeId,
+  onDelete,
+  onPick,
+  onNew,
+}: {
+  conversations: Conversation[] | undefined;
+  activeId: string | null;
+  onDelete: (c: Conversation) => void;
+  onPick: () => void;
+  onNew: () => void;
+}) {
+  const { memberById } = useApp();
+  return (
+    <nav className="conv-list" aria-label="Conversations">
+      <Button
+        variant="secondary"
+        icon="plus"
+        className="conv-new"
+        onClick={() => {
+          onNew();
+          onPick();
+          setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASK_EVENT)), 30);
+        }}
+      >
+        New conversation
+      </Button>
+      {conversations === undefined ? null : conversations.length === 0 ? (
+        <p className="soft small conv-empty">Your conversations will be kept here, on this Mac.</p>
+      ) : (
+        <ul>
+          {conversations.map((c) => {
+            const m = memberById(c.member_id);
+            return (
+              <li key={c.id} className={c.id === activeId ? "on" : ""}>
+                <a href={`#/ask/${c.id}`} onClick={onPick} aria-current={c.id === activeId ? "page" : undefined}>
+                  {m ? <Avatar member={m} size={22} /> : <FamilyGlyph size={22} />}
+                  <span className="conv-title">{c.title || "New conversation"}</span>
+                  <span className="conv-date">{whenShort(c.updated_at)}</span>
+                </a>
+                <IconButton icon="trash" label="Delete this conversation" size={15} className="conv-delete" onClick={() => onDelete(c)} />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </nav>
+  );
+}
+
+// ---------------------------------------------------------------- one exchange
+
+function AnswerView({
+  a,
+  streaming,
+  memberId,
+  onRetry,
+  onAddToVisit,
+  onAskInstead,
+  onSendNow,
+}: {
+  a: LiveAnswer;
+  streaming: boolean;
+  memberId: string | null;
+  onRetry?: () => void;
+  onAddToVisit: (qs: string[]) => Promise<boolean>;
+  /** Ask the same question again about the person it was sent about (keep_member). */
+  onAskInstead?: () => void;
+  /** Stop waiting for the attached page and ask now. */
+  onSendNow?: () => void;
+}) {
+  const ctx = useChipContext(a.sources);
+  const { memberById, refreshMembers } = useApp();
+  const m = a.member ?? memberById(memberId) ?? null;
+  const who = m ? (m.relation?.toLowerCase() === "me" ? "your" : possessive(firstName(m.name))) : undefined;
+  const showWorking = streaming && !a.text && !a.error;
+  // Haven answered about someone other than the person asked about (brain: the first
+  // context's member, and an "Answering about …" status).
+  const asked = a.askedFor === undefined ? undefined : memberById(a.askedFor);
+  const switched =
+    a.switchNote ?? (a.askedFor !== undefined && a.member && a.member.id !== a.askedFor ? `Answering about ${firstName(a.member.name)}` : null);
+  const backTo = a.askedFor === undefined ? null : asked ? (asked.relation?.toLowerCase() === "me" ? "you" : firstName(asked.name)) : "the whole family";
+  return (
+    <div className="turn-answer">
+      {a.emergency ? <EmergencyCard e={a.emergency} /> : null}
+      {switched ? (
+        <p className="turn-switched" role="status">
+          <Icon name="person" size={15} />
+          <span>{switched.replace(/\.$/, "")}.</span>
+          {onAskInstead && backTo && !streaming ? (
+            <button type="button" className="link-quiet" onClick={onAskInstead}>
+              Ask about {backTo} instead
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      {showWorking ? (
+        <div className="turn-waiting">
+          <Working>{a.status ?? "Reading the records…"}</Working>
+          {a.waitingFor && onSendNow ? (
+            <Button size="sm" variant="quiet" onClick={onSendNow}>
+              Send now without it
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {a.text ? (
+        <div className={`answer${streaming ? " is-streaming" : ""}`}>
+          <AnswerBody md={a.text} ctx={ctx} streaming={streaming} quietRecords={!!a.emergency} />
+        </div>
+      ) : null}
+      {/* Statuses keep coming after the first words (L12): a quiet line under what is shown. */}
+      {streaming && a.text && a.status ? (
+        <div className="turn-status">
+          <Working key={a.status.replace(/\d+%/, "")}>{a.status}</Working>
+        </div>
+      ) : null}
+      {a.summary ? <AnswerCardView card={a.summary} onAddToVisit={onAddToVisit} /> : null}
+      {a.secondLook ? <SecondLookMark look={a.secondLook} who={who} /> : null}
+      {a.stopped ? <p className="soft small turn-stopped">Stopped. Ask again whenever you like.</p> : null}
+      {a.error && a.errorCode === "locked" && m ? (
+        // The unlock prompt itself, under any emergency card that came first.
+        <div className="turn-locked">
+          <UnlockCard member={m} onUnlocked={() => void refreshMembers()} />
+        </div>
+      ) : a.error ? (
+        <Notice
+          tone="calm"
+          icon={a.errorCode === "locked" ? "lock" : "info"}
+          action={
+            a.errorCode === "locked" && m ? (
+              <Button size="sm" variant="quiet" icon="lock" onClick={() => navigate(`/family/${m.id}`)}>Unlock</Button>
+            ) : onRetry ? (
+              <Button size="sm" variant="quiet" icon="refresh" onClick={onRetry}>Try again</Button>
+            ) : undefined
+          }
+        >
+          {a.errorCode === "locked" && a.emergency ? `${a.error} The steps above do not need it.` : a.error}
+        </Notice>
+      ) : null}
+      {a.sources.length && a.done && !streaming && a.text ? (
+        <details className="sources">
+          <summary>
+            Based on {a.sources.length} {a.sources.length === 1 ? "source" : "sources"}
+          </summary>
+          <ul>
+            {a.sources.map((s, i) => (
+              <li key={i}>
+                <button type="button" onClick={() => ctx.onOpen(s.reference_id ? "ref" : "record", (s.record_id ?? s.reference_id)!, s.label)}>
+                  {s.label}
+                  {s.date ? <span className="soft"> {shortDate(s.date)}</span> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- empty state
+
+const SUGGEST_ICON: { [k: string]: IconName } = {
+  general: "ask",
+  result: "flask",
+  medicine: "medicines",
+  visit: "visits",
+};
+
+function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: string) => void }) {
+  const { memberById } = useApp();
+  const m = memberById(memberId);
+  const sug = useResource<Suggestion[]>((s) => api.suggestions(memberId, s), [memberId]);
+  const fallback: Suggestion[] = [
+    { text: "What do my latest results mean?", kind: "result" },
+    { text: "What should I ask at my next check-up?", kind: "general" },
+    { text: "Is this cough something to worry about?", kind: "general" },
+  ];
+  const list = sug.data?.length ? sug.data : fallback;
+  const who = m ? (m.relation?.toLowerCase() === "me" ? "you" : firstName(m.name)) : "your family";
+  return (
+    <div className="ask-empty">
+      <h2>What would you like to understand?</h2>
+      <p className="soft">
+        Ask about a symptom, a result or a medicine for {who}. Haven reads the records on this Mac, says what they show and what it could mean, and shows where each part came from.
+      </p>
+      <ul className="suggestions">
+        {list.slice(0, 4).map((s, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              onClick={() => (s.kind === "visit" && /^prepare/i.test(s.text) ? navigate("/visits", { member: s.member_id ?? memberId }) : onAsk(s.text))}
+            >
+              <Icon name={SUGGEST_ICON[s.kind] ?? "ask"} size={17} />
+              <span>{s.text}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- composer
+
+function Composer({
+  streaming,
+  onSend,
+  onStop,
+  attachments,
+  onRemove,
+  onFiles,
+  busy,
+  initial,
+}: {
+  streaming: boolean;
+  onSend: (text: string) => void;
+  onStop: () => void;
+  attachments: ChatAttachment[];
+  onRemove: (key: string) => void;
+  onFiles: (files: File[]) => void;
+  busy: boolean;
+  initial: string;
+}) {
+  const [text, setText] = useState(initial);
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => setText(initial), [initial]);
+  useEffect(() => {
+    const on = () => ref.current?.focus();
+    window.addEventListener(FOCUS_ASK_EVENT, on);
+    return () => window.removeEventListener(FOCUS_ASK_EVENT, on);
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(220, el.scrollHeight) + "px";
+  }, [text]);
+
+  const send = () => {
+    const t = text.trim();
+    if (!t || streaming || busy) return;
+    onSend(t);
+    setText("");
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  };
+
+  return (
+    <form
+      className="composer"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+    >
+      <AttachmentChips items={attachments} onRemove={onRemove} />
+      <div className="composer-row">
+        <AttachButton onFiles={onFiles} />
+        <label htmlFor="composer" className="sr-only">
+          Your question
+        </label>
+        <textarea
+          id="composer"
+          ref={ref}
+          rows={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+          onPaste={(e) => {
+            const files = pastedFiles(e);
+            if (files.length) {
+              e.preventDefault();
+              onFiles(files);
+            }
+          }}
+          placeholder={streaming ? "Haven is answering…" : "Ask a question, or describe what's going on…"}
+        />
+        {streaming ? (
+          <button type="button" className="send-btn is-stop" aria-label="Stop" onClick={onStop}>
+            <Icon name="stop" size={16} strokeWidth={2.2} />
+          </button>
+        ) : (
+          <button type="submit" className="send-btn" aria-label="Ask" disabled={!text.trim() || busy}>
+            <Icon name="send" size={18} strokeWidth={2} />
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------- the screen
+
+export function Ask({ route }: { route: Route }) {
+  const { members, focusId, memberById, status, download, toast, settings } = useApp();
+  const convId = route.path[1] ?? null;
+  const q = route.query.get("q") ?? "";
+  const autoSend = route.query.get("send") === "1";
+  const [memberId, setMemberId] = useState<string | null>(route.query.get("member") ?? focusId);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const att = useChatAttachments(memberById(memberId));
+  const [dragging, setDragging] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const convs = useResource<Conversation[]>(() => api.conversations(), []);
+  const ctrl = useRef<AbortController | null>(null);
+  const ownConv = useRef<string | null>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const pinned = useRef(false);
+  const skipWait = useRef(false); // "Send now": stop waiting for an attached page // an emergency card stays in view for the rest of the answer
+  const sendingRef = useRef(false); // a question is being sent
+  const sentAuto = useRef(false);
+
+  // Load a saved conversation (unless it is the one we are streaming into).
+  useEffect(() => {
+    if (!convId) {
+      // A ref, not state: an effect re-run (StrictMode in development) must not wipe the
+      // question that is being sent right now.
+      if (!sendingRef.current) setTurns([]);
+      ownConv.current = null;
+      return;
+    }
+    if (ownConv.current === convId) return;
+    ownConv.current = null;
+    ctrl.current?.abort();
+    setLoading(true);
+    setLoadError(null);
+    api
+      .conversation(convId)
+      .then((d) => {
+        setTurns(fromSaved(d.messages));
+        // Files added with earlier questions: show their chips again ("Added … to …'s records").
+        d.messages.forEach((m) => {
+          if (m.role !== "user" || !m.import_ids?.length) return;
+          void Promise.all(m.import_ids.map((iid) => api.import(iid).catch(() => null))).then((imps) => {
+            const chips: ChatAttachment[] = imps
+              .filter((x): x is NonNullable<typeof x> => !!x)
+              .map((imp) => ({
+                key: imp.id,
+                kind: "record",
+                name: imp.label ?? "a file",
+                url: null,
+                file_id: null,
+                import_id: imp.id,
+                state: "ready" as const,
+                member: whoseRecords(memberById(imp.member_id)),
+                ...chipFromImport(imp),
+              }));
+            setTurns((ts) => ts.map((t) => (t.key === m.id ? { ...t, user: { ...t.user, attachments: [...t.user.attachments, ...chips] } } : t)));
+          });
+        });
+        // Open at the start of the latest exchange, not the bottom of a long answer.
+        stick.current = false;
+        requestAnimationFrame(() => {
+          const turns = threadRef.current?.querySelectorAll(".turn");
+          const last = turns?.[turns.length - 1] as HTMLElement | undefined;
+          if (threadRef.current && last) threadRef.current.scrollTop = Math.max(0, last.offsetTop - 16);
+        });
+        if (d.conversation.member_id !== undefined) setMemberId(d.conversation.member_id ?? null);
+      })
+      .catch((e) => setLoadError(errorWords(toApiError(e))))
+      .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convId]);
+
+  // Follow the answer as it streams, unless the reader scrolled up.
+  useEffect(() => {
+    const el = threadRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [turns]);
+
+  const patchLast = useCallback((f: (a: LiveAnswer) => LiveAnswer) => {
+    setTurns((ts) => {
+      if (!ts.length) return ts;
+      const next = ts.slice();
+      const last = next[next.length - 1]!;
+      next[next.length - 1] = { ...last, answer: f(last.answer) };
+      return next;
+    });
+  }, []);
+
+  const send = useCallback(
+    async (content: string, given?: ChatAttachment[], keepMember?: boolean) => {
+      const list = (given ?? att.items).filter((a) => a.state === "ready");
+      const files = list.filter((a) => a.kind === "image" && a.file_id);
+      const records = list.filter((a) => a.kind === "record" && a.import_id);
+      att.clear();
+      stick.current = true;
+      pinned.current = false;
+      setTurns((ts) => [...ts, { key: `t${Date.now()}`, user: { content, attachments: list }, answer: { ...blank(), askedFor: memberId } }]);
+      setStreaming(true);
+      sendingRef.current = true;
+      const ac = new AbortController();
+      ctrl.current = ac;
+      try {
+        let id = convId;
+        if (!id) {
+          // A locked profile cannot own a new conversation yet, but the words must still reach
+          // the emergency check: start it unassigned and name the person on the message.
+          const c = await api.createConversation({ member_id: memberId }).catch((e) => {
+            if (toApiError(e).code === "locked" && memberId) return api.createConversation({ member_id: null });
+            throw e;
+          });
+          id = c.id;
+          ownConv.current = id;
+          navigate(`/ask/${id}`, undefined, true);
+        } else {
+          ownConv.current = id;
+        }
+        // Files added with the question are read into the records first, so the answer can use them.
+        // Hold the question while the attached page is read, so the answer can be about it;
+        // say how long, and let the person send now instead (QA: 70 s of "Reading…").
+        skipWait.current = false;
+        for (const r of records) {
+          const started = Date.now();
+          let last: Import | null = null;
+          while (!ac.signal.aborted && !skipWait.current && Date.now() - started < 180_000) {
+            const imp = await api.import(r.import_id!).catch(() => null);
+            last = imp ?? last;
+            if (!imp || !["queued", "reading"].includes(imp.status)) break;
+            const eta = /about [^.…]+/i.exec(imp.message ?? "")?.[0];
+            patchLast((a) => ({ ...a, waitingFor: r.name, status: `Reading ${r.name} carefully before answering, ${eta ?? "usually about a minute"}.` }));
+            await new Promise((res) => setTimeout(res, 1000));
+          }
+          patchLast((a) => ({ ...a, waitingFor: null, status: null }));
+          // The chip in the conversation says where the file really is now.
+          if (last) {
+            const patch = chipFromImport(last);
+            setTurns((ts) =>
+              ts.map((t, i) =>
+                i === ts.length - 1 ? { ...t, user: { ...t.user, attachments: t.user.attachments.map((x) => (x.key === r.key ? { ...x, ...patch } : x)) } } : t,
+              ),
+            );
+          }
+        }
+        const importIds = records.map((r) => r.import_id!);
+        for await (const ev of api.ask(id, { content, attachments: files.map((f) => f.file_id!), member_id: memberId, import_ids: importIds, ...(keepMember ? { keep_member: true } : {}) }, ac.signal)) {
+          switch (ev.event) {
+            case "emergency": {
+              // It can come twice: the instant rule check, then the model's check before any
+              // words (D101). One card, the newest, except that it never steps down from
+              // "emergency" to "urgent".
+              const next = ev.data;
+              patchLast((a) => ({ ...a, emergency: worse(a.emergency, next) }));
+              // Keep the emergency card in view: stop following the answer below it.
+              stick.current = false;
+              pinned.current = true;
+              requestAnimationFrame(() => {
+                const turns = threadRef.current?.querySelectorAll(".turn");
+                const last = turns?.[turns.length - 1] as HTMLElement | undefined;
+                if (threadRef.current && last) threadRef.current.scrollTop = Math.max(0, last.offsetTop - 16);
+              });
+              break;
+            }
+            case "context":
+              // It can come several times (L12): the person first, then the sources, then again
+              // before a token that cites a record not named yet. The latest list replaces the last.
+              patchLast((a) => ({ ...a, sources: ev.data.sources ?? a.sources, member: ev.data.member ?? a.member }));
+              break;
+            case "status":
+              // "Answering about Rosa" is a note above the answer, not a working line.
+              if (/^Answering about /.test(ev.data.text)) patchLast((a) => ({ ...a, switchNote: ev.data.text }));
+              else patchLast((a) => ({ ...a, status: ev.data.text }));
+              break;
+            case "token":
+              patchLast((a) => ({ ...a, text: a.text + ev.data.text }));
+              break;
+            case "summary":
+              patchLast((a) => ({ ...a, summary: ev.data }));
+              break;
+            case "second_look":
+              patchLast((a) => ({ ...a, secondLook: ev.data, checking: false }));
+              break;
+            case "done":
+              patchLast((a) => ({ ...a, done: true, checking: false }));
+              break;
+            case "error":
+              patchLast((a) => ({ ...a, error: ev.data.message, errorCode: ev.data.code ?? null, done: true, checking: false }));
+              break;
+          }
+        }
+        if (ac.signal.aborted) patchLast((a) => ({ ...a, stopped: !a.done, done: true, checking: false }));
+        convs.reload();
+      } catch (e) {
+        if (ac.signal.aborted) patchLast((a) => ({ ...a, stopped: true, done: true, checking: false }));
+        else patchLast((a) => ({ ...a, error: errorWords(toApiError(e)), done: true }));
+      } finally {
+        setStreaming(false);
+        sendingRef.current = false;
+        ctrl.current = null;
+        pinned.current = false;
+      }
+    },
+    [att, convId, memberId, patchLast, convs],
+  );
+
+  // Arriving from Today with a question: ask it at once.
+  useEffect(() => {
+    const handed = takeHandoff();
+    if (autoSend && q && !sentAuto.current && !convId) {
+      sentAuto.current = true;
+      navigate("/ask", { member: memberId }, true);
+      void send(q, handed);
+    } else if (handed.length) {
+      att.setItems(handed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSend, q]);
+
+  // Stop the answer when leaving the screen (but not on StrictMode's test remount in dev).
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      setTimeout(() => {
+        if (!mounted.current) ctrl.current?.abort();
+      }, 0);
+    };
+  }, []);
+
+  const onFiles = att.add;
+
+  const onAddToVisit = useCallback(
+    async (qs: string[]) => {
+      if (!memberId) {
+        toast("Choose who this is about first, then add it to their visit.");
+        return false;
+      }
+      const visits = await api.visits(memberId).catch(() => [] as Visit[]);
+      const todayIso = isoDate(today());
+      const v = visits.filter((x) => (x.visit_date ?? "9999") >= todayIso).sort((a, b) => (a.visit_date ?? "").localeCompare(b.visit_date ?? ""))[0];
+      if (!v) {
+        toast(`No visit is booked for ${firstName(memberById(memberId)?.name)} yet.`, {
+          label: "Add a visit",
+          run: () => navigate("/visits", { new: "1", member: memberId }),
+        });
+        return false;
+      }
+      const existing = v.questions ?? [];
+      await api.updateVisit(v.id, { questions: [...existing, ...qs.filter((x) => !existing.includes(x))] });
+      toast(`Added to ${v.title}, ${shortDate(v.visit_date)}`, { label: "Open", run: () => navigate(`/visits/${v.id}`) });
+      return true;
+    },
+    [memberId, memberById, toast],
+  );
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length) void onFiles(files);
+  };
+
+  // "Ask again" re-sends the question with the same attached pages and photos (QA: it
+  // dropped them, and the answer then ignored the page).
+  const lastTurn = [...turns].reverse().find((t) => t.user.content);
+  const lastUser = lastTurn?.user.content;
+  const askAgain = () => lastTurn && void send(lastTurn.user.content, lastTurn.user.attachments);
+  // Delete with Undo: hidden at once, deleted when the toast goes (QA).
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const deleteConv = (c: Conversation) => {
+    setHidden((h) => new Set(h).add(c.id));
+    if (c.id === convId) navigate("/ask");
+    const t = setTimeout(() => {
+      void api.deleteConversation(c.id).catch(() => {}).then(() => convs.reload());
+    }, 7000);
+    toast("Conversation deleted", {
+      label: "Undo",
+      run: () => {
+        clearTimeout(t);
+        setHidden((h) => {
+          const n = new Set(h);
+          n.delete(c.id);
+          return n;
+        });
+      },
+    });
+  };
+
+  // A new conversation starts clean even if the last answer's stream is still finishing (its
+  // second look, say): stop it and clear the thread. A draft in the box stays. (QA)
+  const newConversation = () => {
+    ctrl.current?.abort();
+    ctrl.current = null;
+    sendingRef.current = false;
+    ownConv.current = null;
+    setStreaming(false);
+    setTurns([]);
+    navigate("/ask", memberId ? { member: memberId } : undefined);
+  };
+
+  const notReady = !status.ready && download && download.state !== "done";
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 1180px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1180px)");
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+
+  return (
+    <div
+      className={`ask${listOpen ? " list-open" : ""}`}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
+      {/* Off-canvas below 1180 px: out of the tab order until opened (QA). */}
+      <aside className="ask-side" inert={narrow && !listOpen ? true : undefined}>
+        <ConversationList conversations={convs.data?.filter((c) => !hidden.has(c.id))} activeId={convId} onDelete={deleteConv} onPick={() => setListOpen(false)} onNew={newConversation} />
+      </aside>
+      {listOpen ? <div className="ask-side-scrim" onClick={() => setListOpen(false)} /> : null}
+
+      <section className="ask-main" aria-label="Conversation">
+        <header className="ask-head">
+          <IconButton icon="records" label={listOpen ? "Hide conversations" : "Show conversations"} className="ask-list-toggle" onClick={() => setListOpen((o) => !o)} />
+          <h1 className="sr-only">Ask Haven</h1>
+          <WhoSwitcher members={members} value={memberId} onChange={setMemberId} allowFamily />
+          <div className="ask-head-actions">
+            {turns.length ? (
+              // Only when the list (with its "New conversation" button) is tucked away.
+              <Button size="sm" variant="quiet" icon="plus" className="ask-new-narrow" onClick={newConversation}>
+                New
+              </Button>
+            ) : null}
+          </div>
+        </header>
+
+        <div
+          className="ask-thread"
+          ref={threadRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (!pinned.current) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+          aria-live="polite"
+          aria-busy={streaming}
+        >
+          <div className="ask-thread-inner">
+            {loading ? <Working>Opening the conversation…</Working> : null}
+            {loadError ? <Notice>{loadError}</Notice> : null}
+            {!loading && !loadError && turns.length === 0 ? <EmptyAsk memberId={memberId} onAsk={(t) => void send(t)} /> : null}
+            {turns.map((t, i) => {
+              const isLast = i === turns.length - 1;
+              return (
+                <article key={t.key} className="turn">
+                  {t.user.content ? (
+                    <div className="turn-user">
+                      {t.user.attachments.length ? (
+                        <div className="turn-user-files">
+                          {t.user.attachments.map((a) =>
+                            a.url ? (
+                              <img key={a.key} src={a.url} alt={a.name} />
+                            ) : (
+                              <span key={a.key} className="attach-chip is-ready is-record">
+                                <Icon name="checkCircle" size={15} />
+                                {attachmentWords(a)}
+                              </span>
+                            ),
+                          )}
+                        </div>
+                      ) : null}
+                      <p>{t.user.content}</p>
+                    </div>
+                  ) : null}
+                  <AnswerView
+                    a={t.answer}
+                    streaming={isLast && streaming}
+                    memberId={memberId}
+                    onAddToVisit={onAddToVisit}
+                    onRetry={isLast && !streaming && lastUser ? askAgain : undefined}
+                    onAskInstead={isLast && !streaming && t.user.content ? () => void send(t.user.content, t.user.attachments, true) : undefined}
+                    onSendNow={isLast && streaming ? () => (skipWait.current = true) : undefined}
+                  />
+                  {isLast && !streaming && t.answer.done && !t.answer.error && lastUser ? (
+                    <div className="turn-actions">
+                      <Button size="sm" variant="quiet" icon="refresh" onClick={askAgain}>
+                        Ask again
+                      </Button>
+                    </div>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="ask-bottom">
+          {notReady ? (
+            <div className="ask-ready-note">
+              <GettingReady what="answers" compact />
+              <p className="soft small">Emergencies are still recognised now.</p>
+            </div>
+          ) : null}
+          <Composer
+            streaming={streaming}
+            onSend={(t) => void send(t)}
+            onStop={() => ctrl.current?.abort()}
+            attachments={att.items}
+            onRemove={att.remove}
+            onFiles={(f) => void onFiles(f)}
+            busy={att.busy}
+            initial={autoSend ? "" : q}
+          />
+          <p className="ask-foot">
+            {footerLine(settings?.emergency_number)}
+          </p>
+        </div>
+
+        {dragging ? (
+          <div className="drop-overlay" aria-hidden="true">
+            <Icon name="photo" size={28} />
+            <p>Drop to attach to your question</p>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

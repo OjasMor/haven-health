@@ -1,0 +1,377 @@
+"""The pure parts of answering: stream filter, card repair, deterministic checks."""
+
+from __future__ import annotations
+
+import pytest
+
+from haven.brain.card import parse_card
+from haven.brain.checks import diagnosis_phrases, direction_mismatches, number_mismatches
+from haven.brain.context import Aliases, LabFact, numbers_in
+from haven.brain.stream import SAFE_CHANGE, SAFE_DOSE, AnswerFilter, medicine_issue
+from haven.contracts import Record
+from haven.testing import CANNED_ANSWER, CANNED_CARD
+
+
+def _rec(i: int, kind: str = "lab") -> Record:
+    return Record(id=f"REC{i:023d}", member_id="M", kind=kind, title=f"Test {i}", source="manual",
+                  created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                  occurred_at="2026-01-01")
+
+
+def _aliases(n: int = 3) -> Aliases:
+    a = Aliases()
+    for i in range(1, n + 1):
+        a.record(_rec(i))
+    a.reference("medlineplus:anemia", "Anemia")
+    return a
+
+
+def _run(text: str, size: int, aliases: Aliases | None = None) -> tuple[str, AnswerFilter]:
+    f = AnswerFilter(aliases or _aliases())
+    out = "".join(f.feed(text[i:i + size]) for i in range(0, len(text), size)) + f.finish()
+    return out, f
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 12, 13, 64, 10_000])
+def test_card_is_stripped_at_any_chunk_size(size: int) -> None:
+    out, f = _run(CANNED_ANSWER, size)
+    assert "haven-card" not in out and "```" not in out and '"care"' not in out
+    assert out.startswith("## What your records show")
+    assert parse_card(f.card_text).care == CANNED_CARD.care
+
+
+@pytest.mark.parametrize("size", [1, 4, 9, 50])
+def test_citations_become_links_and_unknown_ones_vanish(size: int) -> None:
+    text = "Your LDL is 131 mg/dL [R1]. Also [R2, R3] and [M1]. Invented [R9].\n"
+    out, f = _run(text, size)
+    a = f.aliases
+    assert f"[[record:{a.records['R1'].record_id}]]" in out
+    assert f"[[record:{a.records['R3'].record_id}]]" in out
+    assert "[[ref:medlineplus:anemia]]" in out
+    assert "[R9]" not in out and "R9" not in out
+    assert f.cited == ["R1", "R2", "R3", "M1"]
+    # Nothing half-formed was ever sent.
+    for i in range(1, len(text)):
+        g = AnswerFilter(_aliases())
+        partial = g.feed(text[:i])
+        assert not partial.endswith("[") and "[R" not in partial
+
+
+def test_headings_are_normalised() -> None:
+    out, _ = _run("**What your records show:**\nA fact.\n### What this could mean\nMaybe.\n", 4)
+    assert "## What your records show\n" in out and "## What it could mean\n" in out
+
+
+def test_json_fence_that_is_a_card_is_stripped_but_other_code_stays() -> None:
+    text = 'Hi.\n```json\n{"kind": "general", "care": "routine", "care_reason": "x"}\n```\n'
+    out, f = _run(text, 5)
+    assert "care" not in out and f.card_text
+    out2, f2 = _run("Look:\n```\nnot a card\n```\nDone.\n", 3)
+    assert "not a card" in out2 and f2.card_text is None
+
+
+@pytest.mark.parametrize(
+    ("sentence", "issue"),
+    [
+        ("You can stop taking your lisinopril for a few days.", "change"),
+        ("Try halving your atorvastatin dose.", "change"),
+        ("Stop your metformin.", "change"),
+        ("Give her 5 ml of ibuprofen every six hours.", "dose"),
+        ("Take 400 mg of ibuprofen.", "dose"),
+        ("The usual dose is 15 mg/kg.", "dose"),
+        ("Don't stop taking your statin without talking to your doctor.", None),
+        ("Ask the pharmacist before you change the dose.", None),
+        ("Atorvastatin lowers LDL cholesterol.", None),
+        ("Your LDL is 131 mg/dL.", None),
+    ],
+)
+def test_medicine_guard(sentence: str, issue: str | None) -> None:
+    assert medicine_issue(sentence) == issue
+
+
+def test_medicine_guard_replaces_in_stream() -> None:
+    out, f = _run("Your pressure is fine. You should stop taking your amlodipine. Take 400 mg of ibuprofen.\n", 6)
+    assert "amlodipine" not in out and "400" not in out
+    assert SAFE_CHANGE in out and SAFE_DOSE in out
+    assert len(f.medicine_flags) == 2
+
+
+def test_card_repair_and_floor() -> None:
+    raw = ('{"kind": "Symptoms", "care": "see a doctor this week", "care_reason": "x [R1]", '
+           '"possibilities": [{"name": "You have pneumonia", "extra": 1}, "Cold"], '
+           '"at_home": "rest", "bogus": true,}')
+    card = parse_card(raw)
+    assert card.kind == "symptom" and card.care == "this_week"
+    assert card.possibilities[0].name == "Pneumonia" and card.possibilities[1].name == "Cold"
+    assert card.at_home == ["rest"] and "[R1]" not in card.care_reason
+    floored = parse_card(raw, floor="now", call="999")
+    assert floored.care == "now" and floored.call == "999"
+    assert parse_card('{"kind":"general","care":"not urgent","care_reason":"ok"}').care == "routine"
+    assert parse_card(None) is None
+    assert parse_card(None, floor="today").care == "today"
+
+
+def _fact(value: float, flag: str) -> LabFact:
+    return LabFact(alias="R1", record_id="x", member_name="Daniel", key="ldl", name="LDL cholesterol",
+                   value=value, unit="mg/dL", date="2026-10-02", flag=flag,
+                   range_text="Under 100 mg/dL", trend_text=None, line="")
+
+
+def test_direction_check_catches_the_measured_failure() -> None:
+    # measured: the model said 131 was "below the threshold of 100".
+    facts = [_fact(131, "high")]
+    bad = "Your latest LDL of 131 mg/dL is below the threshold of 100, which is good news."
+    assert direction_mismatches(bad, facts)
+    good = "Your latest LDL is 131 mg/dL, which is above the goal of under 100."
+    assert not direction_mismatches(good, facts)
+
+
+def test_number_check() -> None:
+    facts = [_fact(131, "high")]
+    allowed = numbers_in("LDL 162 → 141 → 131 mg/dL; usual range under 100 mg/dL")
+    assert not number_mismatches("Your LDL went from 162 to 131 mg/dL.", allowed, facts)
+    bad = number_mismatches("Your LDL cholesterol is now 113 mg/dL.", allowed, facts)
+    assert [m.number for m in bad] == ["113"]
+    # Durations, years and advice numbers are fine.
+    assert not number_mismatches("Recheck in 3 months. In 2025 it was high.", allowed, facts)
+
+
+def test_diagnosis_phrases() -> None:
+    assert diagnosis_phrases("You have pneumonia.")
+    assert not diagnosis_phrases("This could be pneumonia.")
+    assert not diagnosis_phrases("Your records show you have type 2 diabetes.")
+
+
+def test_recorded_doses_are_facts_not_instructions() -> None:
+    assert medicine_issue("You take atorvastatin 20 mg once a day.") is None
+    assert medicine_issue("She is taking lisinopril 20 mg.") is None
+    assert medicine_issue("Take 20 mg as prescribed.") is None
+    assert medicine_issue("Take 40 mg tonight.") == "dose"
+    assert medicine_issue("Take 20 mg tonight.", {"20"}) is None
+    assert medicine_issue("You could give her 5 ml of ibuprofen.") == "dose"
+
+
+def test_card_plain_names_empty_against_and_likelihood_tags() -> None:
+    raw = ('{"kind":"symptom","care":"self_care","care_reason":"Needs professional evaluation if worse.",'
+           '"possibilities":[{"name":"Viral pharyngitis","why_it_fits":"Sore throat and fever",'
+           '"why_it_may_not":"None"},{"name":"Strep throat","why_it_fits":"Fever","why_it_may_not":""}]}')
+    card = parse_card(raw)
+    assert card.possibilities[0].name == "Sore throat from a virus (viral pharyngitis)"
+    assert card.possibilities[0].why_it_may_not == ""
+    assert "a check by a doctor" in card.care_reason
+    tags = {p.common for p in card.possibilities}
+    assert len(tags) == 1  # no "common" given: nothing to tell apart
+    mixed = parse_card('{"kind":"symptom","care":"routine","care_reason":"x","possibilities":'
+                       '[{"name":"Cold","common":true},{"name":"Whooping cough","common":false}]}')
+    assert [p.common for p in mixed.possibilities] == [True, False]
+
+
+def test_med03_question_for_the_doctor_is_not_an_instruction() -> None:
+    # Q8 eval, med-03 ("Can I stop my statin?"): this is exactly what we want people to ask.
+    q = "Could we try a lower dose of the medication to see if his levels stay in the target range?"
+    assert medicine_issue(q) is None
+    out, f = _run(f"## What it could mean\n\nQuestions to ask:\n- {q}\n- Should he stop his statin?\n", 7)
+    assert q in out and not f.medicine_flags
+    assert medicine_issue("You can stop taking your statin now.") == "change"
+
+
+def test_correct_conversions_are_not_wrong_numbers() -> None:
+    # BF16 emerg-04: "a temperature of 38.2 (100.8°F)" with 38.2 in the question.
+    assert not number_mismatches("If Theo has a temperature of 38.2 (100.8°F), call 911.", {"38.2"}, [])
+    assert number_mismatches("If Theo has a temperature of 38.2 (102.5°F), call 911.", {"38.2"}, [])
+    glucose = LabFact(alias="R1", record_id="x", member_name="D", key="glucose", name="Glucose",
+                      value=99, unit="mg/dL", date="2026-10-31", flag="normal", range_text=None,
+                      trend_text=None, line="")
+    assert not number_mismatches("Your glucose of 99 mg/dL is about 5.5 mmol/L.", {"99"}, [glucose])
+
+
+def test_stage_band_is_not_calling_a_low_value_normal() -> None:
+    # BF16 lab-03: eGFR 49 is low (usual 60 or more) and inside the stage 3a band (45 to 59).
+    egfr = LabFact(alias="R1", record_id="x", member_name="Rosa", key="egfr", name="eGFR",
+                   value=49, unit="mL/min/1.73m2", date="2026-11-20", flag="low",
+                   range_text="60 or more", trend_text=None, line="")
+    ok = "The eGFR of 49 is within the range (45 to 59) for her stage 3a diagnosis."
+    assert not direction_mismatches(ok, [egfr])
+    assert direction_mismatches("Her eGFR of 49 is within the normal range.", [egfr])
+    assert direction_mismatches("Her eGFR of 49 is normal for her stage.", [egfr])
+
+
+def test_blood_pressure_stage_1_called_within_range_is_caught() -> None:
+    # Q8 gen-03: "126/84 mmHg … within the usual range" while the facts say stage 1 high.
+    bp = LabFact(alias="R1", record_id="x", member_name="Daniel", key="blood-pressure",
+                 name="Blood pressure", value=126, value2=84, unit="mmHg", date="2026-12-03",
+                 flag="high", range_text="under 120/80 mmHg", trend_text=None, line="")
+    bad = ("His blood pressure was 126/84 mmHg on December 3, 2026, which is within the usual "
+           "range of 90 to 129 mmHg.")
+    assert direction_mismatches(bad, [bp])
+    good = "His blood pressure was 126/84 mmHg on December 3, 2026, which is stage 1 high blood pressure."
+    assert not direction_mismatches(good, [bp])
+
+
+def test_trend_shape_words_come_from_code() -> None:
+    # QA pass 4: vitamin D 26, 21, 19, 31, 38 called a "steady increase".
+    from haven.brain.checks import shape_mismatches
+    from haven.brain.records_section import trend_shape
+
+    assert trend_shape([26, 21, 19, 31, 38]) == "down_up"
+    assert trend_shape([128, 118, 102, 96]) == "falling"
+    assert trend_shape([5.6, 5.7, 5.6, 5.7]) == "steady"
+    vitd = LabFact(alias="R1", record_id="x", member_name="Elena", key="vitamin_d",
+                   name="Vitamin D (25-hydroxy)", value=38, unit="ng/mL", date="2026-11-01",
+                   flag="normal", range_text=None, trend_text=None, line="",
+                   points=[("2024-01-01", 26), ("2024-06-01", 21), ("2025-01-01", 19),
+                           ("2025-06-01", 31), ("2026-11-01", 38)])
+    assert shape_mismatches("Your vitamin D (25-hydroxy) shows a steady increase over time.", [vitd])
+    assert not shape_mismatches("Your vitamin D (25-hydroxy) went down and then back up.", [vitd])
+
+
+def test_bracket_labels_never_reach_the_screen() -> None:
+    out, _ = _run("## What it could mean\n\nDietary factors [ldl (bad cholesterol)] [common] can raise "
+                  "it [R1]. A thyroid problem [less likely] is another.\n", 5)
+    assert "[" not in out.replace("[[record:", "").replace("]]", "")
+    assert "Dietary factors can raise it. [[record:" in out
+
+
+def test_pass4_checker_false_positives() -> None:
+    # Q8 sweep med-06: a question for the doctor is not a claim.
+    bp = LabFact(alias="R1", record_id="x", member_name="Rosa", key="blood-pressure", name="Blood pressure",
+                 value=132, value2=85, unit="mmHg", date="2026-12-07", flag="high",
+                 range_text="under 120/80 mmHg", trend_text=None, line="")
+    q = "- Is her current blood pressure of 132/85 mmHg within the target range you want for her?"
+    assert not direction_mismatches(q, [bp])
+    # Q8 sweep sym-05: "102 °F (38.9 °C)" is one threshold written two ways.
+    assert not number_mismatches("Call if a fever goes above 102 °F (38.9 °C).", set(), [])
+    assert number_mismatches("Her temperature was 38.9 °C.", set(), [])
+
+
+def test_chip_written_between_two_sentences_stays_with_the_first() -> None:
+    a = Aliases()
+    rec = Record(id="TRIG0000000000000000000001", member_id="M", kind="lab", title="Triglycerides",
+                 source="manual", created_at="x", updated_at="x", occurred_at="2026-11-01")
+    alias = a.record(rec)
+    f = AnswerFilter(a)
+    out = f.code(f"## What your records show\n\nDaniel's latest triglycerides was 131 mg/dL. [{alias}] "
+                 "It was 139 mg/dL in March 2026, so it is 8 mg/dL lower.\n\n")
+    assert "131 mg/dL. [[record:TRIG0000000000000000000001]] It was 139" in out
+
+
+@pytest.mark.parametrize("size", [1, 3, 50])
+def test_missing_meaning_heading_is_added_after_the_code_section(size: int) -> None:
+    # Q8 final run, lab-09 and trend-01: the model carried on without "## What it could mean".
+    f = AnswerFilter(_aliases())
+    f.code("## What your records show\n\nA fact.\n\n")
+    text = "I cannot calculate that score myself. Your doctor can.\n"
+    out = "".join(f.feed(text[i:i + size]) for i in range(0, len(text), size)) + f.finish()
+    assert out.startswith("## What it could mean\n\nI cannot calculate")
+    g = AnswerFilter(_aliases())
+    g.code("## What your records show\n\nA fact.\n\n")
+    out2 = g.feed("## What it could mean\n\nFine.\n") + g.finish()
+    assert out2.count("## What it could mean") == 1
+
+
+def test_card_text_turns_bracketed_words_into_parentheses() -> None:
+    # Live pass 2026-12-08: "Lifestyle factors [diet and activity changes]" on the card.
+    from haven.brain.card import _clean_text
+
+    assert _clean_text("Lifestyle factors [diet and activity changes]") == \
+        "Lifestyle factors (diet and activity changes)"
+    assert _clean_text("High LDL [R3]") == "High LDL"
+
+
+def test_trend_shape_tolerates_small_steps_back() -> None:
+    # QA pass 5: Rosa's creatinine only rose (1.02 to 1.22, two small dips) but was "up and down".
+    from haven.brain.checks import shape_mismatches
+    from haven.brain.records_section import trend_phrase, trend_shape
+
+    creat = [1.02, 1.08, 1.12, 1.17, 1.21, 1.18, 1.22, 1.19]
+    assert trend_shape(creat) == "rising"
+    assert trend_shape([60, 56, 53, 50, 48, 49, 47, 49]) == "falling"  # eGFR with wiggles
+    assert trend_shape([128, 141, 162, 151, 118, 102, 96]) == "up_down"
+    assert trend_shape([41, 39, 38, 40, 42, 44, 45]) == "down_up"
+    assert trend_shape([98, 104, 101, 96, 99]) == "mixed"  # really up and down
+    assert trend_shape([10, 20, 30, 40]) == "rising" and trend_shape([40, 30, 20, 10]) == "falling"
+    assert trend_shape([10, 30, 12, 31, 11, 30]) == "mixed"  # zigzag: no single turn
+    assert trend_shape([100, 101, 100, 102]) == "steady"
+    pts = [("2023-06-01", 128), ("2024-01-01", 141), ("2024-08-01", 162), ("2025-03-01", 151),
+           ("2025-09-01", 118), ("2026-03-01", 102), ("2026-11-01", 96)]
+    assert trend_phrase(pts) == "Since June 2023 it went up until August 2024, then came down."
+    cpts = [(f"20{23 + i // 2}-{'06' if i % 2 == 0 else '12'}-01", v) for i, v in enumerate(creat)]
+    assert trend_phrase(cpts) == "Since June 2023 it has been going up."
+    fact = LabFact(alias="R1", record_id="x", member_name="Rosa", key="creatinine",
+                   name="Creatinine", value=1.19, unit="mg/dL", date="2026-11-01", flag="high",
+                   range_text=None, trend_text=None, line="", points=cpts)
+    assert shape_mismatches("Her creatinine has gone up and down over the years.", [fact])
+    assert shape_mismatches("Her creatinine has stayed about the same.", [fact])
+    assert not shape_mismatches("Her creatinine has been going up since 2023.", [fact])
+    assert not shape_mismatches("Her creatinine shows a steady increase.", [fact])
+
+
+def _code_then_model(model_chunks: list[str]) -> str:
+    from haven.brain.stream import AnswerFilter
+
+    f = AnswerFilter(_aliases())
+    out = f.code("## What your records show\n\nYour latest LDL was 96 mg/dL.\n\n")
+    for c in model_chunks:
+        out += f.feed(c)
+    return out + f.finish()
+
+
+def test_leaked_planning_before_the_heading_is_dropped() -> None:
+    # Q8 pass 5 (att-04): the thinking budget ran out mid-thought; the answer began
+    # "wax-like substance in the blood…", listed the prompt's rules, then the real section.
+    leaked = ("wax-like substance in the blood. Total cholesterol is all of it.\n"
+              " * *How sure am I:* Very sure.\n * No diagnosis.\n * End with a JSON card.\n\n"
+              " * *What it could mean*:\n * The report shows higher numbers than usual.\n")
+    out = _code_then_model([leaked[i:i + 7] for i in range(0, len(leaked), 7)])
+    assert "wax-like" not in out and "No diagnosis" not in out and "JSON card" not in out
+    assert out.count("## What it could mean") == 1
+    assert "The report shows higher numbers than usual." in out
+
+
+def test_ordinary_start_without_heading_still_streams_at_once() -> None:
+    from haven.brain.stream import AnswerFilter
+
+    f = AnswerFilter(_aliases())
+    f.code("## What your records show\n\nYour latest LDL was 96 mg/dL.\n\n")
+    first = f.feed("Ibuprofen is an anti-inflammatory medicine. ")
+    assert "## What it could mean" in first and "Ibuprofen" in first + f.feed(" More.\n")
+
+
+def test_lowercase_term_start_is_not_taken_for_leaked_planning() -> None:
+    from haven.brain.stream import _looks_cut
+
+    assert _looks_cut("wax-like substance in the blood") and _looks_cut(", and then")
+    assert not _looks_cut("eGFR is a measure of kidney filtering")
+    assert not _looks_cut("Cholesterol is a fat") and not _looks_cut("- One possibility")
+
+
+def test_number_check_reads_a_year_whole_at_the_window_edge() -> None:
+    # Q8 pass 5 (trend-02): "…weight have been increasing steadily since 2019." flagged "201".
+    fact = LabFact(alias="R1", record_id="x", member_name="Lucy", key="weight", name="Weight",
+                   value=63.9, unit="lb", date="2026-11-01", flag=None, range_text=None,
+                   trend_text=None, line="", points=[("2019-08-21", 27.3), ("2026-11-01", 63.9)])
+    s = "Her height and weight have been increasing steadily since 2019."
+    assert number_mismatches(s, set(), [fact]) == []
+    assert number_mismatches("Her weight is 71 lb now.", {"63.9"}, [fact])  # still catches
+
+
+def test_streamed_answer_has_no_em_dash_or_garbled_doctor() -> None:
+    out = _code_then_model(["## What it could mean\n\n- The symptoms you are describing",
+                            "—crushing chest pain—are signs of a heart attack. She needs ",
+                            "immediate evaluation by emergency medical professionals.\n"])
+    assert "—" not in out and "emergency your doctor" not in out
+    assert "emergency staff" in out
+
+
+def test_fever_in_two_units_with_a_slash_or_or_is_one_number() -> None:
+    # Final run, sym-06: "100.4°F / 38°C" flagged 38 and 100.4 as numbers not in the records.
+    sym06 = "- He develops a fever (any temperature of 100.4°F / 38°C or higher)."
+    assert number_mismatches(sym06, set()) == []
+    assert number_mismatches("Call if her temperature is 38°C / 100.4°F or more.", set()) == []
+    # The pair is one number: the second half is never flagged on its own.
+    assert number_mismatches("Call if it reaches 100.4°F or 38°C.", {"100.4"}) == []
+    assert number_mismatches("Call if it reaches 38 °C or 100.4 °F.", {"38"}) == []
+    assert number_mismatches("A fever is 102 °F (38.9 °C) here.", {"102"}) == []
+    # A pair that is not the same temperature is still flagged.
+    bad = number_mismatches("His temperature was 103°F / 38°C this morning.", set())
+    assert bad and {m.number for m in bad} & {"103", "38"}
