@@ -2,17 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { api, previewUrl } from "../api/client";
-import type { HealthRecord, RecordCreate, Reference } from "../api/types";
+import type { HealthRecord, RecordCreate } from "../api/types";
 import { useApp } from "../app/state";
 import { KIND_WORDS, firstName, flagWords, frequencyWords, present, isDiscuss, longDate, possessive, rangeText, recordValue } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
 import { askHaven, navigate } from "../lib/router";
 import { evidenceLine, sourcePage } from "../lib/page";
-import { Markdown } from "./Answer";
+import { ReferenceView } from "./ReferenceView";
 import { DocumentViewer } from "./DocumentViewer";
 export { DocumentViewer } from "./DocumentViewer";
 import { labTitle } from "../lib/labels";
-import { ExternalLink } from "./ExternalLink";
 import { Avatar } from "./Avatar";
 import { RangeBar } from "./Charts";
 import { Icon, KIND_ICON } from "./Icon";
@@ -279,36 +278,6 @@ function RecordActions({ record }: { record: HealthRecord }) {
         </div>
       )}
       {error ? <p className="field-hint field-hint-error" role="alert">{error}</p> : null}
-    </div>
-  );
-}
-
-function ReferenceView({ id }: { id: string }) {
-  const ref = useResource<Reference>((s) => api.reference(id, s), [id]);
-  if (ref.loading) return <Loading>Opening the reference…</Loading>;
-  if (ref.error || !ref.data) {
-    return (
-      <div className="record-view">
-        <p>
-          This is background reading Haven keeps on this Mac, used to explain things in plain words. It could not be opened just now.
-        </p>
-        <ErrorNote message={errorWords(ref.error)} onRetry={ref.reload} />
-      </div>
-    );
-  }
-  return (
-    <div className="record-view">
-      <p className="soft small">
-        From {ref.data.source}
-        {ref.data.updated ? `, updated ${longDate(ref.data.updated)}` : ""}. Kept on this Mac.
-      </p>
-      <Markdown md={ref.data.summary_md} ctx={null} />
-      {ref.data.url ? <ExternalLink url={ref.data.url} /> : null}
-      {/National Library of Medicine|Source:/i.test(ref.data.summary_md) ? null : (
-        <p className="soft small ref-attribution">
-          {/medlineplus/i.test(ref.data.source) ? "Source: MedlinePlus, National Library of Medicine." : `Source: ${ref.data.source}.`}
-        </p>
-      )}
     </div>
   );
 }

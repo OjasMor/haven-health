@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
-from typing import get_args
+from typing import Annotated, get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, Query, Request, Response
@@ -112,8 +113,19 @@ def member_labs(
         None, description='Default ["lab"] (Results); ["vital"] for Health trends'
     ),
     key: str | None = Query(None, description="Only this series"),
+    file_id: str | None = Query(None, min_length=1, description="Series with saved results in this file"),
 ) -> list[LabSeries]:
-    return vault(request).lab_series(member_id, key=key, kinds=tuple(kind or ("lab",)))
+    v = vault(request)
+    kinds = tuple(kind or ("lab",))
+    if file_id is None:
+        return v.lab_series(member_id, key=key, kinds=kinds)
+    generation = v.profile_session().generation
+    result = v.lab_series(member_id, key=key, kinds=kinds, file_id=file_id)
+    v.check_access(member_id)
+    v.check_file_access(file_id)
+    if generation != v.profile_session().generation:
+        raise MemberLocked("The profile changed while the results were opening. Open the report again.")
+    return result
 
 
 @router.post("/members/{member_id}/lab-entry", response_model=list[EnteredLab])
@@ -198,6 +210,7 @@ class PageRequest(BaseModel):
     page: int = Field(ge=1, le=2**31 - 1)
     password: SecretStr | None = Field(default=None, max_length=1024)
     line: str = Field(default="", max_length=400, repr=False)
+    lines: list[Annotated[str, Field(max_length=400)]] = Field(default_factory=list, max_length=48, repr=False)
 
 
 # Bound the number of complete originals decrypted into memory at the same time.
@@ -209,7 +222,7 @@ _PAGE_MAX_BYTES = 64 << 20
              responses={200: {"content": {"image/png": {}}}})
 def get_file_page(file_id: str, body: PageRequest, request: Request):
     """One numbered page. The password and optional text to mark stay out of URLs and storage."""
-    from haven.importers.pdf_pages import render_png
+    from haven.importers.pdf_pages import render_png, render_png_lines
 
     v = vault(request)
     generation = v.profile_session().generation
@@ -220,15 +233,27 @@ def get_file_page(file_id: str, body: PageRequest, request: Request):
     password = body.password.get_secret_value() if body.password else None
     if password and "\0" in password:
         raise BadRequest("Check the password for this PDF.")
+    if body.lines and body.line:
+        raise BadRequest("Choose one line or a list of lines to highlight.")
+    mark = None
+    marks = []
     with _PAGE_SLOT:
         v.check_file_access(file_id)
-        png, count, mark = render_png(v.read_file(file_id), body.page, password, body.line)
+        data = v.read_file(file_id)
+        if body.lines:
+            png, count, marks = render_png_lines(data, body.page, password, body.lines)
+        else:
+            png, count, mark = render_png(data, body.page, password, body.line)
     v.check_file_access(file_id)
     if generation != v.profile_session().generation:
         raise MemberLocked("The profile changed while the page was opening. Please open it again.")
     headers = {"X-Haven-Pages": str(count), "Cache-Control": "no-store"}
     if mark is not None:
         headers["X-Haven-Mark"] = ",".join(f"{value:.7f}" for value in mark)
+    if marks:
+        # Positional only. Keep identifiers and evidence out of the response headers.
+        headers["X-Haven-Marks"] = json.dumps(
+            [[round(n, 7) for n in box] if box else None for box in marks], separators=(",", ":"))
     return Response(png, media_type="image/png", headers=headers)
 
 

@@ -5,7 +5,7 @@ import type { LabPoint } from "../api/types";
 import { longDate } from "../lib/format";
 import { measured } from "../lib/labs";
 import { TrendChart } from "./Charts";
-import { FlagMark } from "./LabReview";
+import { FlagMark } from "./FlagMark";
 import { IconButton } from "./ui";
 
 const dates = ["2024-03-29", "2024-07-02", "2024-11-05", "2025-03-12", "2025-06-17", "2025-10-09"];

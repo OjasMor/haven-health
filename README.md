@@ -49,12 +49,15 @@ The Riveras live in a temporary encrypted vault. It closes separately from your 
 records. Keep real names, questions and files out of the tour.
 
 1. **Follow Elena’s iron results.** Compare the two tests in Ask Haven. Change the date and follow a reading to its source. Save a question for a visit.
-2. **Check Daniel’s A1c.** Compare two reports. Open the newer result and find the line on page two. Check the date, unit and range against the original.
+2. **Check Daniel’s A1c.** Choose **Read report**. Click the glucose line on page two. See its range and the earlier reading, then follow the link back to A1c.
 3. **Get ready for Rosa’s visit.** Open Health → History and select the results you want to discuss. Preview a short report. Choose whether to include the person’s name, lab names, earlier readings or visit questions.
 
-| What changed? | What did the report say? |
-| --- | --- |
-| ![Comparing two A1c results and their reference ranges](docs/readme/family-open.png) | ![Page two of Daniel’s sample PDF, with the result highlighted](docs/readme/family-page.png) |
+![The reader highlights A1c on page two of Daniel’s fictional report, with its own range, the change since March, a reading guide and a link to glucose](docs/readme/family-reader.png)
+
+**Read the report line by line.** Choose a marked result on the page or search the list of
+saved results. Check its [history](docs/readme/family-open.png) and [original text](docs/readme/family-page.png).
+Open a reading guide or edit a question for your clinician. These steps work without a model.
+[What the reader can show](docs/importing.md#read-a-report) depends on the file and the results you keep.
 
 ## Your results, over time
 

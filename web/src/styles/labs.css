@@ -572,3 +572,14 @@
   .entry-row label > span { min-height: 22px; }
   .entry-mode .segmented { max-width: 100%; flex-wrap: wrap; }
 }
+
+.hd-paper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 14px 0;
+}
+.hd-paper p { margin: 0; }
+.hd-paper .btn { color: var(--forest); }

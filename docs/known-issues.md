@@ -7,6 +7,7 @@ Haven is early software. Review the original source before relying on a result. 
 - **Dates are the weakest part.** A handwritten log with the year written once at the top,
   or a table whose dates sit in an unusual place, can come back with no date. Haven flags
   these ("No year on the page; check the date") and waits for you.
+- **Report highlights** are navigation aids. The reader lists saved results from the selected file and profile. Lines with repeated text or overlapping positions can lack a marker. A marker can cover more than one value or point to the wrong one. Check the original page and column headings.
 - **Previous result columns** need an unambiguous layout and date. Haven can skip earlier values or mistake a date. Check both columns. Enter missing results by hand after checking the original.
 - **Extra ticks.** Haven flags some correct items out of caution, most often a correct date
   taken from a table header. In our last test 12 of 68 correct items asked for a tick.

@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { VisitQuestions } from "./VisitQuestions";
+import { ReadReportButton } from "./DocumentViewer";
+import { FlagMark } from "./FlagMark";
 import { LabReport } from "./LabReport";
 import { ReadingGuide } from "./ReadingGuide";
 import type { LabPoint, LabSeries } from "../api/types";
@@ -13,15 +15,6 @@ import { Button, Notice } from "./ui";
 
 function toTrend(r: Reading, memberId: string) {
   return href(`/health/${encodeURIComponent(r.series.key)}`, { member: memberId });
-}
-
-export function FlagMark({ point }: { point: LabPoint }) {
-  const critical = point.flag?.startsWith("critical");
-  return (
-    <span className={`lab-mark ${critical ? "critical" : isDiscuss(point.flag) ? "flagged" : point.flag === "normal" ? "within" : ""}`}>
-      <span aria-hidden="true" />{point.flag === "normal" && point.value === null ? "Marked normal" : flagLabel(point.flag)}
-    </span>
-  );
 }
 
 export function QuestionForVisit({ reading, memberId }: { reading: Reading; memberId: string }) {
@@ -97,6 +90,7 @@ export function ReadingDetails({ reading: r, memberId, compact = false, list }: 
             {prior && step && !step.same ? "Ask about the change" : "Ask about this"}
           </Button>
         )}
+        {p.file_id && p.record_id && <ReadReportButton fileId={p.file_id} memberId={memberId} recordId={p.record_id} />}
         <a className="trend-link" href={toTrend(r, memberId)}>Full history <Icon name="arrowRight" size={16} /></a>
         {compact && p.record_id && <button type="button" className="trend-link" onClick={() => openPanel({ kind: "record", id: p.record_id!, label: s.title })}>Source</button>}
         {!compact && <QuestionForVisit reading={r} memberId={memberId} />}

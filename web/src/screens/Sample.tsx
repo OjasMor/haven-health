@@ -24,7 +24,7 @@ export function Sample() {
     { member: elena, title: "Follow Elena’s iron levels", path: "/health/ferritin",
       hint: "Explore five ferritin readings. Compare each one with the range on that day." },
     { member: daniel, title: "Check Daniel’s A1c against the report", path: "/health/hba1c",
-      hint: "Open the latest result and follow the source to the original two-page report." },
+      hint: "Choose Read report, then select a highlighted line on the page to see what it means." },
     { member: rosa, title: "Prepare for Rosa’s kidney appointment", path: "/health",
       hint: "Select readings, make a report and add a question for her visit." },
   ];

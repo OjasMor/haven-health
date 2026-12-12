@@ -520,6 +520,14 @@ class LabReport(_Model):
     fhir: str  # Download unchanged to preserve number formatting.
 
 
+class LabLocation(_Model):
+    """Only present when opening one specific report. Never guess a PDF page."""
+
+    page: int | None = None
+    line: str | None = None
+    box: tuple[float, float, float, float] | None = None
+
+
 class LabPoint(_Model):
     date: str  # YYYY-MM-DD, empty for undated tests (never the upload date)
     # A reference interval belongs to a reading, not an entire history. Numeric
@@ -538,6 +546,8 @@ class LabPoint(_Model):
     value2: float | None = None  # second value of a pair: diastolic for blood pressure
     flag: Flag | None = None
     record_id: str | None = None  # so every point is clickable (design §5 safety 5)
+    file_id: str | None = None  # for opening the original PDF or photo, if available
+    location: LabLocation | None = None
     # A plain-words note shown instead of a flag when the source supports one, e.g. a
     # resting pulse of 50 to 59 in an adult: "A little below the usual range, common in
     # active people." (haven.knowledge.labs.range_note; the flag is then "normal").
@@ -1251,11 +1261,15 @@ class Vault(Protocol):
         *,
         key: str | None = None,
         kinds: Sequence[RecordKind] = ("lab",),
+        file_id: str | None = None,
     ) -> list[LabSeries]:
         """Series of numeric values (design §6): same member + same code, else normalised title.
 
         ``kinds=("lab",)`` gives Results; ``kinds=("vital",)`` gives Health trends (weight,
         blood pressure, heart rate, sleep, steps: Apple Health daily roll-ups are ``vital``).
+
+        With file_id, only include series on this document. Keep the history for
+        comparison, but include location data only for points in this file.
 
         Only groups and orders stored values; flags come from the records (computed in code
         by importers/knowledge), never from a model.

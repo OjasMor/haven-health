@@ -290,7 +290,7 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: b
     const focusables = () =>
       Array.from(
         el?.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
         ) ?? [],
       ).filter((n) => n.offsetParent !== null);
     const first = el?.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];

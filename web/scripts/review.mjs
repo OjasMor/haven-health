@@ -411,6 +411,19 @@ try {
   assert.equal(savedLabs.flatMap(s => s.points).length, 20);
   assert.deepEqual(savedLabs.find(s => s.key === "glucose").points.map(x => x.value), [95, 102]);
 
+  // A real import containing a previous-result column. Only the retained earlier
+  // reading should join the 19 current ones in the new report reader.
+  await click("Read report");
+  await $(".report-nav").waitFor();
+  assert.match(await $(".report-nav").innerText(), /20 results/);
+  await $(".report-all").click();
+  const reportSearch = p.getByRole("searchbox", { name: "Search this report" });
+  await reportSearch.fill("glucose");
+  assert.equal(await $(".report-index button").count(), 2);
+  await $(".report-index button").filter({ hasText: "102" }).click();
+  assert.match(await $(".report-change").innerText(), /7 mg.dL higher/);
+  await click("Close viewer");
+
   // Open a second view of the saved conversation and lock Daniel in the first.
   const other = await p.context().newPage();
   other.setDefaultTimeout(7000);

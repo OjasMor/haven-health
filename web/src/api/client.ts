@@ -300,6 +300,8 @@ export const api = {
   labLibrary: (signal?: AbortSignal) => request<LabTopic[]>("GET", "/api/lab-library", undefined, { signal }),
   labs: (id: string, kind: "lab" | "vital" = "lab", signal?: AbortSignal, key?: string) =>
     request<LabSeries[]>("GET", `/api/members/${enc(id)}/labs`, undefined, { signal, query: { kind, key } }),
+  reportLabs: (memberId: string, fileId: string, signal?: AbortSignal) =>
+    request<LabSeries[]>("GET", `/api/members/${enc(memberId)}/labs`, undefined, { signal, query: { file_id: fileId } }),
   timeline: (id: string, opts: { from?: string; to?: string; kinds?: RecordKind[] } = {}) =>
     request<TimelineMonth[]>("GET", `/api/members/${enc(id)}/timeline`, undefined, {
       query: { from: opts.from, to: opts.to, kinds: opts.kinds?.join(",") || undefined },
@@ -339,10 +341,10 @@ export const api = {
   deleteRecord: (id: string) => request<void>("DELETE", `/api/records/${enc(id)}`),
   fileInfo: (id: string, signal?: AbortSignal) => request<FileRef>("GET", `/api/files/${enc(id)}/info`, undefined, { signal }),
   /** The text Haven read from a stored document (vault). */
-  filePage: async (id: string, page: number, password: string, line: string, signal?: AbortSignal) => {
+  filePage: async (id: string, page: number, password: string, line: string, signal?: AbortSignal, lines?: string[]) => {
     const response = await fetch(`${root}/api/files/${enc(id)}/page`, {
       method: "POST", credentials: "same-origin", headers: headers(undefined, true), signal, cache: "no-store",
-      body: JSON.stringify({ page, password: password || undefined, line }),
+      body: JSON.stringify({ page, password: password || undefined, line, lines }),
     });
     if (!response.ok) throw await toError(response);
     const count = Number(response.headers.get("X-Haven-Pages"));
@@ -350,7 +352,15 @@ export const api = {
       throw new ApiError(0, "page", "Haven could not display this page.");
     }
     const mark = response.headers.get("X-Haven-Mark")?.split(",").map(Number);
-    return { blob: await response.blob(), count, mark };
+    let marks: unknown[] = [];
+    const multi = response.headers.get("X-Haven-Marks");
+    if (multi && lines?.length) {
+      try {
+        const boxes: unknown = JSON.parse(multi);
+        if (Array.isArray(boxes) && boxes.length === lines.length) marks = boxes;
+      } catch { /* Missing highlights should never hide the original. */ }
+    }
+    return { blob: await response.blob(), count, mark, marks };
   },
 
   fileText: (id: string, signal?: AbortSignal) => request<FileText>("GET", `/api/files/${enc(id)}/text`, undefined, { signal }),

@@ -53,6 +53,7 @@ from haven.contracts import (
     ResetNonce,
     VaultUsage,
     ImportUpdate,
+    LabLocation,
     LabPoint,
     LabSeries,
     result_revision,
@@ -1535,10 +1536,15 @@ class SqliteVault:
         *,
         key: str | None = None,
         kinds: Sequence[RecordKind] = ("lab",),
+        file_id: str | None = None,
     ) -> list[LabSeries]:
         member = self.get_member(member_id)
         kinds = list(kinds) or ["lab"]
         self.check_access(member_id)
+        if file_id is not None:
+            self.check_file_access(file_id)
+            if kinds != ["lab"]:
+                raise BadRequest("Choose lab results to read a report.")
         rows = self._q(
             f"SELECT * FROM records WHERE member_id = ? AND kind IN ({','.join('?' * len(kinds))}) "
             "AND held = 0 AND (value_num IS NOT NULL OR COALESCE(TRIM(value_text), '') != '') "
@@ -1553,10 +1559,15 @@ class SqliteVault:
                 groups[labcatalog.series_key(r["title"], r["code"], r["unit"])].append(r)
         out: list[LabSeries] = [bp] if bp is not None and (key is None or key == bp.key) else []
         for base_key, members in groups.items():
+            if file_id is not None and not any(r["file_id"] == file_id for r in members):
+                continue
             for series in _build_series(base_key, members, sex=member.sex, birth=member.birth_date,
-                                        prefer=prefer):
-                if key is None or series.key == key:
-                    out.append(series)
+                                        prefer=prefer, file_id=file_id):
+                if key is not None and series.key != key:
+                    continue
+                if file_id is not None and not any(p.location for p in series.points):
+                    continue
+                out.append(series)
         out.sort(key=lambda s: (s.latest.date, s.title), reverse=True)
         return out
 
@@ -2490,9 +2501,33 @@ def _image_mime(head: bytes) -> str | None:
     return None
 
 
+def _lab_location(source: str, detail: dict) -> LabLocation:
+    """Use the same page conventions as the single-record viewer, including legacy photos."""
+    page = detail.get("source_page")
+    older = detail.get("page")
+    if page is None and type(older) is int and older >= 0 and (
+        detail.get("read_from") == "picture" and not detail.get("ocr")
+    ):
+        page = older + 1
+    if page is None and older is None and source == "image":
+        page = 1
+    if type(page) is not int or not 1 <= page <= 2**31 - 1:
+        page = None
+    line = detail.get("evidence")
+    if not isinstance(line, str) or not 1 <= len(line.strip()) <= 400 or "\0" in line:
+        line = None
+    box = detail.get("box")
+    if not (page and isinstance(box, list) and len(box) == 4
+            and all(type(n) in (float, int) and 0 <= n <= 1 for n in box)
+            and box[2] > 0 and box[3] > 0
+            and box[0] + box[2] <= 1.00001 and box[1] + box[3] <= 1.00001):
+        box = None
+    return LabLocation(page=page, line=line.strip() if line else None, box=box)
+
+
 def _build_series(
     base_key: str, rows: list[Any], *, sex: str | None = None, birth: str | None = None,
-    prefer: str | None = None,
+    prefer: str | None = None, file_id: str | None = None,
 ) -> list[LabSeries]:
     """One series per test, in one unit (QA pass 4): the unit Settings asks for (US
     conventional or metric) when the table knows the test, else the unit most results came
@@ -2570,13 +2605,17 @@ def _build_series(
             # even when a FHIR record has no formatting metadata.
             if own != unit or r["kind"] != "lab":
                 value, p_lo, p_hi = _round(value), _round(p_lo), _round(p_hi)
+            source_id = r["file_id"] if r["kind"] == "lab" and r["source"] in ("pdf", "image") else None
+            detail = _loads(r["detail_json"], {})
             points.append(LabPoint(
+                file_id=source_id,
+                location=_lab_location(r["source"], detail) if file_id and source_id == file_id else None,
                 date=when[:10], value=value, flag=flag, record_id=r["id"], note=note,
                 text=(r["value_text"] or "").strip() or None if value is None else None,
                 ref_low=p_lo, ref_high=p_hi,
                 range_source=origin, ref_text=r["ref_text"], original_unit=r["unit"],
                 original_value=r["value_num"], provider=r["provider"], source=r["source"],
-                test_code=r["code"], revision=result_revision(_loads(r["detail_json"], {})),
+                test_code=r["code"], revision=result_revision(detail),
             ))
         shown_unit = _display_unit(unit, items)
         title, display_unit = labcatalog.display(

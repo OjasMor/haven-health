@@ -10,7 +10,8 @@ import { AppleHealthStep } from "../components/AppleHealthArt";
 import { Avatar } from "../components/Avatar";
 import { RangeBar } from "../components/Charts";
 import { Icon, type IconName } from "../components/Icon";
-import { DocumentViewer, Thumb } from "../components/Panel";
+import { DocumentViewer, ReadReportButton } from "../components/DocumentViewer";
+import { Thumb } from "../components/Panel";
 import { Button, EmptyState, ErrorNote, IconButton, Loading, Notice, PageHeader, Progress, Select, Sheet, TextInput, Working } from "../components/ui";
 import { GUIDES, type Guide } from "../lib/guides";
 import { QuickAddRow, num, unusualValue } from "../components/QuickAdd";
@@ -496,6 +497,8 @@ function ImportRow({ i, defaultMember, reload, inBatch }: { i: Import; defaultMe
           Try again
         </Button>
       ) : null}
+      {!caution && i.status === "done" && (i.source === "pdf" || i.source === "image") && !!i.counts.labs &&
+        i.file_id && m && nav.backHref && <ReadReportButton fileId={i.file_id} memberId={m.id} name={i.label || undefined} />}
       {i.status === "needs_review" && (i.needs === "review" || !i.needs) ? (
         <Button size="sm" variant="primary" onClick={() => nav.openReview(i.id)}>
           Check them

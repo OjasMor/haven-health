@@ -274,6 +274,9 @@ export interface LabPoint {
   value2?: number | null;
   flag?: Flag | null;
   record_id?: string | null;
+  file_id?: string | null;
+  /** Read only for the requested PDF or photo. History points have no page text. */
+  location?: { page: number | null; line: string | null; box: number[] | null } | null;
   /** Plain-words note shown instead of a flag, e.g. a resting pulse of 55 in an adult. */
   note?: string | null;
   /** A result in words ("Positive", "Small"): value is null; flag "abnormal" = to discuss. */

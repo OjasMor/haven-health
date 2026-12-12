@@ -76,6 +76,19 @@ const rank = (r: Reading) =>
   readiness(r) === "Back in range" ? 2 :
   r.prior && !r.caution && r.series.points.some((p) => p.date < r.point.date && isDiscuss(p.flag)) ? 3 : 4;
 
+/** The same rules apply to a day in Health and to a line on the original report. */
+export function readingsOnDay(series: LabSeries, today: LabPoint[], before: LabPoint[]): Reading[] {
+  const prior = before.length === 1 ? before[0] : undefined;
+  return today.map((point) => {
+    const repeated = today.length > 1;
+    const caution = !point.date ? "Date unknown" :
+      repeated || before.length > 1 ? "Multiple readings" :
+      point.revision || prior?.revision ? "Check source status" :
+      prior ? differentSources(prior, point) : undefined;
+    return { series, point, prior, caution, repeated };
+  });
+}
+
 /** 'latest' means each test's latest day. 'previous' is test-specific too. */
 export function reviewRows(list: LabSeries[], date = "latest", baseline = "previous"): Reading[] {
   return list.flatMap((series) => {
@@ -84,15 +97,7 @@ export function reviewRows(list: LabSeries[], date = "latest", baseline = "previ
     const older = series.points.filter((p) => p.date && p.date < current);
     const earlier = baseline === "previous" ? older.at(-1)?.date : baseline;
     const before = older.filter((p) => p.date === earlier);
-    const prior = before.length === 1 ? before[0] : undefined;
-    return today.map((point) => {
-      const repeated = today.length > 1;
-      const caution = !point.date ? "Date unknown" :
-        repeated || before.length > 1 ? "Multiple readings" :
-        point.revision || prior?.revision ? "Check source status" :
-        prior ? differentSources(prior, point) : undefined;
-      return { series, point, prior, caution, repeated };
-    });
+    return readingsOnDay(series, today, before);
   }).sort((a, b) => rank(a) - rank(b) || b.point.date.localeCompare(a.point.date) || a.series.title.localeCompare(b.series.title));
 }
 

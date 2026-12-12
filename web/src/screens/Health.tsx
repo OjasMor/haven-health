@@ -15,7 +15,9 @@ import { LabEntry } from "../components/LabEntry";
 import { LabHistory } from "../components/LabHistory";
 import { LabLibrary } from "../components/LabLibrary";
 import { ReadingGuide } from "../components/ReadingGuide";
-import { LabReview, QuestionForVisit, FlagMark } from "../components/LabReview";
+import { LabReview, QuestionForVisit } from "../components/LabReview";
+import { FlagMark } from "../components/FlagMark";
+import { ReadReportButton } from "../components/DocumentViewer";
 import { historyCaution, measured, readingIds, reference, reviewRows, revisionLabel, varyingRanges, when } from "../lib/labs";
 import { GettingReady } from "../components/GettingReady";
 import { UnlockCard } from "./Family";
@@ -424,7 +426,10 @@ function HealthDetail({ route }: { route: Route }) {
         </div>
       </header>
 
-      {s.what && <p className="hd-gloss">{s.what}</p>}
+      {current?.point.file_id && current.point.record_id && memberId ? <div className="hd-paper">
+        {s.what && <p>{s.what}</p>}
+        <ReadReportButton fileId={current.point.file_id} memberId={memberId} recordId={current.point.record_id} />
+      </div> : s.what && <p className="hd-gloss">{s.what}</p>}
       <section className="hd-chart-card">
         <div className="hd-chart-bar">
           <span className="soft small chart-key">

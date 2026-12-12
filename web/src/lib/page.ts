@@ -37,22 +37,24 @@ export function evidenceLine(record?: HealthRecord | null) {
   return line.length <= 400 ? line : "";
 }
 
-type PageImage = { url: string; count: number; box: Box | null };
+type PageImage = { url: string; count: number; box: Box | null; boxes: (Box | null)[] };
 type Snapshot = { key: object; image?: PageImage; error?: Resource<unknown>["error"] };
 
 /** Render one page at a time. Never show an old image under a new number. */
-export function usePdfPage(id: string | null, page: number, password = "", line = "") {
+export function usePdfPage(id: string | null, page: number, password = "", line = "", lines?: string[]) {
   const [attempt, setAttempt] = useState(0);
-  const key = useMemo(() => ({}), [id, page, password, line, attempt]);
+  // Changing which result is selected on the same page must not trigger a new render.
+  const signature = JSON.stringify(lines);
+  const key = useMemo(() => ({}), [id, page, password, line, signature, attempt]);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
     if (!id) return;
     const ctrl = new AbortController();
     let url: string | null = null;
-    api.filePage(id, page, password, line, ctrl.signal).then(({ blob, count, mark }) => {
+    api.filePage(id, page, password, line, ctrl.signal, lines).then(({ blob, count, mark, marks }) => {
       if (ctrl.signal.aborted) return;
       url = URL.createObjectURL(blob);
-      setSnapshot({ key, image: { url, count, box: validBox(mark) } });
+      setSnapshot({ key, image: { url, count, box: validBox(mark), boxes: marks?.map(validBox) ?? [] } });
     }).catch((error) => {
       if (!ctrl.signal.aborted) setSnapshot({ key, error: toApiError(error) });
     });

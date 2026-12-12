@@ -68,6 +68,17 @@ Ferritin,38,ng/mL,2026-08-06,15-150,N,2276-4,Example Lab
 
 Choose the correct profile and check the original row for each value. If a row is malformed, fix it and retry the file. Open **Health → History** to see readings by test and date. [The parser](../server/haven/importers/labcsv.py) lists the accepted column names and validation rules.
 
+## Read a report
+
+After importing a PDF or image, review the proposed readings. Open **Read report** after saving or from a linked lab result in Health. If you're viewing the source page in Records, choose **Results** when available. Try [Daniel’s fictional report](../README.md#try-it-with-a-fictional-family) first.
+
+1. Select a marked line, use the previous and next result buttons, or open the result count. On a longer list, search by name or abbreviation. The flagged count opens a shorter list.
+2. Compare the date, value, unit and interval with the original. **Full page** shows the surrounding notes. **Text** shows what Haven extracted. A high or low flag needs context. A general reference may differ from the range on your report.
+3. For a result with an earlier compatible measurement, review the change. A related reading from the same day may help you understand how two tests differ. Guides are available for some tests.
+4. Choose **Save a question** to edit a suggestion. Pick a visit or create one. Edits stay with that reading while you browse this report. Save before closing the reader or switching to Ask. With a model available, **Ask Haven** can explain the selected reading and its linked comparison.
+
+Only saved lab results linked to this file and person appear in the list. A missing highlight can mean there was no unique match, the original has no text layer, or the page is crowded. More than one value can share a line. Always check the column headings, original dates, notes and any pages with no marked results.
+
 ## Export selected results
 
 In **Health**, select readings from **Results** or **History** and choose **Prepare a report**. Check the dates and the preview. Include up to eight readings. Where available, the **Earlier readings** box controls the comparison points. Profile and laboratory names are off by default.
