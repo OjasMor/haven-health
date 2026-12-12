@@ -28,6 +28,7 @@ final class HavenWebView: WKWebView {
 
     /// Called with the paths of a drop the shell takes itself.
     var onNativeDrop: (([URL]) -> Void)?
+    private var sample = false
 
     // A drop that contains a folder (an imaging CD, a portal download unzipped) is taken
     // natively even over the page's drop zone: the page would get an unusable File for a
@@ -41,16 +42,19 @@ final class HavenWebView: WKWebView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !sample else { return [] }
         let op = super.draggingEntered(sender)
         return folderDrop(sender) != nil ? .copy : op
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !sample else { return [] }
         let op = super.draggingUpdated(sender)
         return folderDrop(sender) != nil ? .copy : op
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard !sample else { return false }
         if let urls = folderDrop(sender) {
             super.draggingExited(sender) // let the page clear any drop highlight
             onNativeDrop?(urls)
@@ -75,7 +79,7 @@ final class HavenWebView: WKWebView {
         }
     }
 
-    static func make(bridge: Bridge, dataStore: WKWebsiteDataStore) -> HavenWebView {
+    static func make(bridge: Bridge, dataStore: WKWebsiteDataStore, sample: Bool = false) -> HavenWebView {
         let config = WKWebViewConfiguration()
         // Nothing the page shows is cached on disk; the token cookie lives only in memory.
         config.websiteDataStore = dataStore
@@ -88,11 +92,12 @@ final class HavenWebView: WKWebView {
         config.applicationNameForUserAgent = "\(Brand.appName)/\(AppEnvironment.version)"
 
         let ucc = config.userContentController
-        ucc.addUserScript(WKUserScript(source: shellScript(), injectionTime: .atDocumentStart,
+        ucc.addUserScript(WKUserScript(source: shellScript(sample: sample), injectionTime: .atDocumentStart,
                                        forMainFrameOnly: true))
         ucc.addScriptMessageHandler(bridge, contentWorld: .page, name: "haven")
 
         let view = HavenWebView(frame: .zero, configuration: config)
+        view.sample = sample
         view.allowsBackForwardNavigationGestures = false
         view.allowsLinkPreview = false
         view.allowsMagnification = false
@@ -102,11 +107,13 @@ final class HavenWebView: WKWebView {
         return view
     }
 
-    private static func shellScript() -> String {
+    private static func shellScript(sample: Bool) -> String {
+        let capabilities = sample ? "closeSample: true" :
+            "openSample: true, receiveHealth: true, reportFolder: true, sendVisit: true"
         let version = AppEnvironment.version.replacingOccurrences(of: "\"", with: "")
         return """
         (() => {
-          const shell = Object.freeze({ version: "\(version)", platform: "macos" });
+          const shell = Object.freeze({ version: "\(version)", platform: "macos", \(capabilities) });
           Object.defineProperty(window, "havenShell", { value: shell, enumerable: true });
           document.documentElement.dataset.shell = "macos";
         })();

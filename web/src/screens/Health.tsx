@@ -3,19 +3,25 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { LabPoint, LabSeries, SourceRef } from "../api/types";
+import type { LabPoint, LabSeries, SecondLook, SourceRef } from "../api/types";
 import { useApp } from "../app/state";
-import { Markdown, useChipContext } from "../components/Answer";
+import { AnswerSources, Markdown, SecondLookMark, useChipContext } from "../components/Answer";
 import { WhoSwitcher } from "../components/Avatar";
 import { BP_DIASTOLIC, RangeBar, Sparkline, TrendChart } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { Button, EmptyState, ErrorNote, Loading, Notice, PageHeader, Segmented, Working } from "../components/ui";
 import { LoadError } from "../components/Locked";
+import { LabEntry } from "../components/LabEntry";
+import { LabHistory } from "../components/LabHistory";
+import { LabLibrary } from "../components/LabLibrary";
+import { ReadingGuide } from "../components/ReadingGuide";
+import { LabReview, QuestionForVisit, FlagMark } from "../components/LabReview";
+import { historyCaution, measured, readingIds, reference, reviewRows, revisionLabel, varyingRanges, when } from "../lib/labs";
 import { GettingReady } from "../components/GettingReady";
 import { UnlockCard } from "./Family";
 import { unitGap, firstName, flagWords, isDiscuss, seriesForDisplay, slugKey, isLockedNow, pointValue, longDate, parseDate, plural, possessive, rangeText, shortDate, today, monthYearShort, formatValue, monthYearLong } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
-import { href, navigate, type Route } from "../lib/router";
+import { askHaven, href, navigate, type Route } from "../lib/router";
 
 type Kind = "lab" | "vital";
 
@@ -71,7 +77,7 @@ function SeriesRow({ s, memberId, kind }: { s: LabSeries; memberId: string; kind
           {s.note ? <span className="series-note">{s.note}</span> : null}
         </span>
         <span className={`series-value num${discuss ? " is-discuss" : ""}`}>
-          {pointValue(s.latest, s.unit)}
+          {s.latest.value != null ? pointValue(s.latest, s.unit) : measured(s.latest, s.unit)}
           {s.unit && s.latest.value != null ? <span className="series-unit">{unitGap(s.unit)}{s.unit}</span> : null}
         </span>
         <span className="series-bar">
@@ -94,6 +100,7 @@ function SeriesRow({ s, memberId, kind }: { s: LabSeries; memberId: string; kind
 function HealthList({ route }: { route: Route }) {
   const { members, memberById, refreshMembers, openQuickAdd } = useApp();
   const [memberId, setMember] = useMemberParam(route);
+  const history = route.query.get("kind") === "history";
   const kind: Kind = route.query.get("kind") === "vital" ? "vital" : "lab";
   const member = memberById(memberId);
   const res = useResource<LabSeries[]>(
@@ -103,7 +110,7 @@ function HealthList({ route }: { route: Route }) {
   const groups = useMemo(() => groupSeries(res.data ?? []), [res.data]);
   const name = member ? (member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)) : "";
 
-  const setKind = (k: Kind) => navigate("/health", { member: memberId, kind: k }, true);
+  const setKind = (k: Kind | "history") => navigate("/health", { member: memberId, kind: k }, true);
   // No lab results but some measurements, and no tab asked for: open on Trends (QA).
   const askedKind = route.query.get("kind");
   useEffect(() => {
@@ -118,26 +125,31 @@ function HealthList({ route }: { route: Route }) {
   return (
     <div className="page">
       <PageHeader
-        title="Health"
+        title={history ? "Lab history" : kind === "lab" ? "Lab review" : "Health trends"}
         actions={
           <>
-            <Button icon="plus" onClick={() => openQuickAdd({ kind: "measurement", memberId })}>
-              Add a measurement
-            </Button>
+            {kind === "lab" ? <>
+              <LabLibrary memberId={memberId} labs={res.data ?? []} />
+              {member && !isLockedNow(member) && <LabEntry memberId={memberId} />}
+            </> :
+              <Button icon="plus" onClick={() => openQuickAdd({ kind: "measurement", memberId })}>
+                Add a measurement
+              </Button>}
             <WhoSwitcher members={members} value={memberId} onChange={setMember} prefix="For" />
           </>
         }
       >
-        {kind === "lab" ? "Results from labs and check-ups, newest first." : "Measurements over time, from Apple Health and visits."}
+        {history ? "Choose readings across dates to see their sources or prepare a report." : kind === "lab" ? "Compare reports and bring your questions to the next visit." : "Measurements over time, from Apple Health and visits."}
       </PageHeader>
       <div className="toolbar">
         <Segmented
           label="Show"
-          value={kind}
+          value={history ? "history" : kind}
           onChange={setKind}
           options={[
             { value: "lab", label: "Results" },
-            { value: "vital", label: "Trends" },
+            { value: "history", label: "History" },
+            { value: "vital", label: "Measurements" },
           ]}
         />
       </div>
@@ -173,6 +185,8 @@ function HealthList({ route }: { route: Route }) {
           </p>
         </EmptyState>
       ) : (
+        history ? <LabHistory key={memberId} list={res.data ?? []} memberId={memberId} /> :
+        kind === "lab" ? <LabReview key={memberId} list={res.data ?? []} memberId={memberId} /> :
         <div className="series-groups">
           {groups.discuss.length ? (
             <section>
@@ -199,7 +213,7 @@ function HealthList({ route }: { route: Route }) {
           ) : null}
           {groups.other.length ? (
             <section>
-              <h2 className="group-title">{kind === "vital" ? "Activity and body" : "Other results"}</h2>
+              <h2 className="group-title">Activity and body</h2>
               <ul className="series-list">
                 {groups.other.map((s) => (
                   <SeriesRow key={s.key} s={s} memberId={memberId} kind={kind} />
@@ -220,14 +234,21 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
   const [text, setText] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [sources, setSources] = useState<SourceRef[]>([]);
+  const [look, setLook] = useState<SecondLook | null>(null);
+  const [model, setModel] = useState<string | null>(null);
   const [state, setState] = useState<"idle" | "streaming" | "done" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const ctrl = useRef<AbortController | null>(null);
   const ctx = useChipContext(sources);
   const { status: appStatus } = useApp();
 
+  useEffect(() => () => ctrl.current?.abort(), []);
   const run = async () => {
     if (!recordId) return;
+    setLook(null);
+    setModel(null);
+    setStatus(null);
+    setSources([]);
     setText("");
     setError(null);
     setState("streaming");
@@ -235,10 +256,15 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
     ctrl.current = ac;
     try {
       for await (const ev of api.explain({ record_id: recordId }, ac.signal)) {
+        if (ac.signal.aborted) return;
         if (ev.event === "token") setText((t) => t + ev.data.text);
+        else if (ev.event === "second_look") setLook(ev.data);
+        else if (ev.event === "done") setModel(ev.data.model ?? null);
         else if (ev.event === "status") setStatus(ev.data.text);
         else if (ev.event === "context") setSources((cur) => ev.data.sources ?? cur); // the latest list replaces the last
         else if (ev.event === "error") {
+          setText("");
+          setLook(null);
           setError(ev.data.message);
           setState("error");
           return;
@@ -246,11 +272,11 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
       }
       setState("done");
     } catch (e) {
-      if (ac.signal.aborted) setState(text ? "done" : "idle");
-      else {
-        setError(errorWords(toApiError(e)));
-        setState("error");
-      }
+      if (ac.signal.aborted) return;
+      setText("");
+      setLook(null);
+      setError(errorWords(toApiError(e)));
+      setState("error");
     }
   };
 
@@ -270,7 +296,7 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
       <header>
         <h2>In plain words</h2>
         {state === "streaming" ? (
-          <Button size="sm" variant="quiet" icon="stop" onClick={() => ctrl.current?.abort()}>
+          <Button size="sm" variant="quiet" icon="stop" onClick={() => { ctrl.current?.abort(); setState(text ? "done" : "idle"); }}>
             Stop
           </Button>
         ) : (
@@ -280,6 +306,7 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
         )}
       </header>
       {state === "streaming" && !text ? <Working>{status ?? "Reading the result…"}</Working> : null}
+      {look?.verdict === "recheck" && <SecondLookMark look={look} />}
       {text ? <Markdown md={text} ctx={ctx} streaming={state === "streaming"} /> : null}
       {state === "streaming" && text && status ? (
         <div className="turn-status">
@@ -287,13 +314,14 @@ function Explain({ recordId }: { recordId: string | null | undefined }) {
         </div>
       ) : null}
       {error ? <Notice>{error}</Notice> : null}
-      {state === "done" ? <p className="soft small">Health information, not a diagnosis. Ask your doctor what it means for you.</p> : null}
+      {state === "done" && look?.verdict === "ok" ? <SecondLookMark look={look} /> : null}
+      {state === "done" && model ? <AnswerSources ctx={ctx} model={model} look={look} /> : null}
     </section>
   );
 }
 
 function HealthDetail({ route }: { route: Route }) {
-  const { memberById, openPanel } = useApp();
+  const { memberById, openPanel, status } = useApp();
   const key = route.path[1]!;
   const [memberId] = useMemberParam(route);
   const kind: Kind = route.query.get("kind") === "vital" ? "vital" : "lab";
@@ -319,7 +347,9 @@ function HealthDetail({ route }: { route: Route }) {
     return s.points.filter((p) => (parseDate(p.date)?.getTime() ?? 0) >= cutoff);
   }, [s, span]);
 
-  const back = { href: href("/health", { member: memberId, kind: kind === "vital" ? "vital" : null }), label: "Health" };
+  const fromHistory = route.query.get("from") === "history";
+  const back = { href: href("/health", { member: memberId, kind: kind === "vital" ? "vital" : fromHistory ? "history" : null }),
+    label: fromHistory ? "Lab history" : "Health" };
   if (res.loading && !res.data) {
     // The page's shape while it loads, so nothing jumps when the chart arrives.
     return (
@@ -351,8 +381,11 @@ function HealthDetail({ route }: { route: Route }) {
     );
   }
   const discuss = isDiscuss(s.latest.flag);
-  const range = rangeText(s.ref_low, s.ref_high, s.unit);
-  const first = s.points[0];
+  const varied = kind === "lab" && varyingRanges(visible);
+  const mixed = kind === "lab" ? historyCaution(visible) : null;
+  const current = kind === "lab" ? reviewRows([s]).find((r) => r.point === s.latest || r.point.record_id === s.latest.record_id) : undefined;
+  const range = kind === "lab" ? reference(s.latest, s.unit) : rangeText(s.ref_low, s.ref_high, s.unit);
+  const first = s.points.find((p) => p.date);
   const spanAvailable = (d: number) => {
     const t0 = parseDate(first?.date)?.getTime() ?? 0;
     return today().getTime() - t0 > d * 86_400_000 * 0.6;
@@ -372,17 +405,17 @@ function HealthDetail({ route }: { route: Route }) {
           <h1>{s.title}</h1>
           <p className="soft">
             {plural(s.count, "reading")}
-            {member ? ` for ${member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)}` : ""} since {monthYearLong(first?.date)}
+            {member ? ` for ${member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)}` : ""}{first?.date ? ` since ${monthYearLong(first.date)}` : ""}
           </p>
         </div>
         <div className={`hd-latest${discuss ? " is-discuss" : ""}`}>
           <span className="hd-value">
-            {pointValue(s.latest, s.unit)}
+            {s.latest.value != null ? pointValue(s.latest, s.unit) : measured(s.latest, s.unit)}
             {s.unit && s.latest.value != null ? <span className="hd-unit">{unitGap(s.unit)}{s.unit}</span> : null}
           </span>
-          <span className="hd-when soft small">Latest, {longDate(s.latest.date, { omitThisYear: true })}</span>
+          <span className="hd-when soft small">{s.latest.date ? "Latest, " + longDate(s.latest.date, { omitThisYear: true }) : "Date unknown"}</span>
           {s.latest.note || s.note ? <span className="hd-note">{s.latest.note || s.note}</span> : null}
-          {s.latest.flag ? (
+          {kind === "lab" ? <FlagMark point={s.latest} /> : s.latest.flag ? (
             <span className={`hd-flag${discuss ? " is-discuss" : ""}`}>
               {discuss ? <span className="discuss-mark" aria-hidden="true" /> : <Icon name="checkCircle" size={14} />}
               {flagWords(s.latest.flag)}
@@ -391,25 +424,28 @@ function HealthDetail({ route }: { route: Route }) {
         </div>
       </header>
 
+      {s.what && <p className="hd-gloss">{s.what}</p>}
       <section className="hd-chart-card">
         <div className="hd-chart-bar">
           <span className="soft small chart-key">
-            {range ? <i className="band-swatch" aria-hidden="true" /> : null}
-            {range
+            {range && !varied && !mixed ? <i className="band-swatch" aria-hidden="true" /> : null}
+            {varied ? "Ranges vary by reading. See each range in History." : range
               ? s.latest.value2 != null
                 ? `Usual range ${rangeText(s.ref_low, s.ref_high, null)} for the top number and ${rangeText(BP_DIASTOLIC.low, BP_DIASTOLIC.high, null)} for the bottom, ${s.unit}`
-                : `Usual range ${range}`
+                : `${s.latest.range_source === "record" ? "Record range" : "General reference"} ${range}`
               : s.points.every((p) => p.value == null)
                 ? "Reported in words, not numbers"
                 : "No usual range for this measurement"}
           </span>
           {spanOptions.length > 1 ? <Segmented size="sm" label="Time range" value={span} onChange={setSpan} options={spanOptions} /> : null}
         </div>
-        {visible.some((p) => p.value != null) ? (
+        {visible.length === 0 ? <p className="soft">No readings in this period. Choose a longer time range.</p> :
+          mixed ? <p className="reading-caution">{mixed} Check the original records in History before comparing these results.</p> :
+          visible.some((p) => p.value != null && p.date) ? (
           <TrendChart
             points={visible.filter((p) => p.value != null)}
-            low={s.ref_low}
-            high={s.ref_high}
+            low={varied ? null : s.ref_low}
+            high={varied ? null : s.ref_high}
             unit={s.unit}
             title={s.title}
             onOpen={(p) => p.record_id && openPanel({ kind: "record", id: p.record_id, label: s.title })}
@@ -431,16 +467,28 @@ function HealthDetail({ route }: { route: Route }) {
         ) : null}
       </section>
 
-      <Explain recordId={s.latest.record_id} />
+      {current && memberId && <ReadingGuide reading={current} memberId={memberId} />}
+      <div className="hd-actions">
+        {status.sample && !status.ready ? null : current && memberId ? <div className="explain-cta">
+          <Button variant="primary" icon="ask" disabled={!status.ready || !current.point.record_id}
+            onClick={() => askHaven(memberId, `Can you explain my ${s.title} result in plain language? What does its history tell us?`, readingIds([current]))}>
+            Explain this
+          </Button>
+          <GettingReady what="explanations" compact />
+        </div> : <Explain key={s.latest.record_id} recordId={s.latest.record_id} />}
+        {current && memberId && <QuestionForVisit reading={current} memberId={memberId} />}
+      </div>
 
       <section className="hd-history">
         <h2>History</h2>
+        <div className="history-scroll" role="region" aria-label="All readings" tabIndex={0}>
         <table className="table">
           <thead>
             <tr>
               <th scope="col">Date</th>
               <th scope="col" className="num-col">Value</th>
-              <th scope="col">Compared with the usual range</th>
+              <th scope="col">Flag</th>
+              {kind === "lab" && <th scope="col">Reference range</th>}
             </tr>
           </thead>
           <tbody>
@@ -449,14 +497,14 @@ function HealthDetail({ route }: { route: Route }) {
                 <td>
                   {p.record_id ? (
                     <button type="button" className="link-cell" onClick={(e) => { e.stopPropagation(); openPanel({ kind: "record", id: p.record_id!, label: s.title }); }}>
-                      {longDate(p.date)}
+                      {when(p)}
                     </button>
                   ) : (
-                    longDate(p.date)
+                    when(p)
                   )}
                 </td>
                 <td className={`num num-col${isDiscuss(p.flag) ? " is-discuss" : ""}`}>
-                  {pointValue(p, s.unit)}
+                  {p.value != null ? pointValue(p, s.unit) : measured(p, s.unit)}
                   {p.value != null ? (
                     <>
                       {unitGap(s.unit)}
@@ -464,16 +512,23 @@ function HealthDetail({ route }: { route: Route }) {
                     </>
                   ) : null}
                 </td>
-                <td className="soft">{p.note || flagWords(p.flag) || "No range given"}</td>
+                <td className="soft">{p.note || <FlagMark point={p} />}{p.revision && <div>{revisionLabel(p.revision)}</div>}</td>
+                {kind === "lab" && <td>{reference(p, s.unit) || "Unavailable"}
+                  {p.range_source && <span className="soft small range-origin">{p.range_source === "record" ? p.provider || "From record" : "General guide"}</span>}
+                </td>}
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </div>
   );
 }
 
 export function Health({ route }: { route: Route }) {
-  return route.path[1] ? <HealthDetail route={route} /> : <HealthList route={route} />;
+  const { focusId, memberById } = useApp();
+  const id = route.query.get("member") ?? focusId;
+  const key = [id, memberById(id)?.unlocked, route.query.get("kind"), route.path[1]].join(":");
+  return route.path[1] ? <HealthDetail key={key} route={route} /> : <HealthList key={key} route={route} />;
 }

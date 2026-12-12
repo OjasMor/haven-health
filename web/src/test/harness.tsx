@@ -2,7 +2,7 @@
 
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import type { Member, Status } from "../api/types";
 import { AppProvider } from "../app/state";
 
@@ -14,7 +14,7 @@ export interface Call {
 
 export const STATUS: Status = {
   app: "haven", version: "test", consent_accepted: true, onboarding_done: true,
-  vault: { members: 2, records: 0 } as unknown as Status["vault"], ready: true, memory_gb: 64,
+  vault: { encrypted: true, key_store: "keychain", filevault: null }, ready: true, memory_gb: 64,
 };
 
 export const member = (id: string, name: string, relation: string | null = null): Member =>
@@ -35,6 +35,7 @@ export function fakeServer(members: Member[], routes: Handler): Call[] {
       const r = routes(c);
       if (r) return r;
       if (u.pathname.endsWith("/events")) return new Response(new ReadableStream({ start() {} }));
+      if (u.pathname === "/api/profile-session") return Response.json({ generation: 0, remaining_ms: 0 });
       if (u.pathname === "/api/members") return Response.json(members);
       if (u.pathname === "/api/models") return Response.json([]);
       if (u.pathname === "/api/settings") return Response.json({ emergency_number: "911", country: "US", appearance: "system", second_look: true, keep_loaded_minutes: 30, doctor_model: null, units: "us" });
@@ -48,6 +49,11 @@ export async function mount(ui: ReactNode, status: Status = STATUS): Promise<{ e
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
+  // Removing the host element alone leaves polling and event listeners alive.
+  onTestFinished(() => {
+    act(() => root.unmount());
+    el.remove();
+  });
   await act(async () => {
     root.render(<AppProvider initialStatus={status}>{ui}</AppProvider>);
   });

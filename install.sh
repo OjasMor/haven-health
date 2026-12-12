@@ -1,7 +1,7 @@
 #!/bin/bash
 # haven. installer for Apple-silicon Macs.
 #
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/haven/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/OjasMor/haven-health/main/install.sh | bash -s -- --no-models
 #   bash install.sh [--lite] [--small] [--no-models] [--quality q4|q8|best]
 #
 # Works on a Mac with nothing preinstalled: no Homebrew, Python, Node or Xcode needed. It
@@ -11,8 +11,8 @@
 # Options
 #   --lite            never offer the optional lighter version (main model and helpers only)
 #   --small           use the small version even on a big Mac
-#   --no-models       install the app only; Haven downloads what it needs on first launch
-#   --quality LEVEL   main helper quality: q4 (smallest), q8, best (largest)
+#   --no-models       use records first and choose a medical model in the app later
+#   --quality LEVEL   select a 26B model (q4, q8, best). Use --small for compact E4B
 #
 # Environment
 #   HAVEN_SRC=/path/to/clone   install from a local copy instead of GitHub (offline, dev)
@@ -481,8 +481,8 @@ main() {
   local un="bash $(printf '%q' "$APP_CODE/uninstall.sh")"
   [ -n "${HAVEN_APP_DIR:-}" ] && un="HAVEN_APP_DIR=$(printf '%q' "$HAVEN_APP_DIR") $un"
   say "  Uninstall:      $un"
-  say "  ${DIM}Nothing leaves this Mac. Your records stay in $HAVEN_HOME.${RESET}"
-  [ "$MODELS_OK" = 1 ] || say "  ${DIM}Haven will finish getting ready when you open it.${RESET}"
+  say "  ${DIM}Your vault is on this Mac. Haven processes questions and records locally.${RESET}"
+  [ "$MODELS_OK" = 1 ] || say "  ${DIM}You can use records right away and download a medical model later in Settings.${RESET}"
 }
 
 main "$@"

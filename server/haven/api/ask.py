@@ -12,6 +12,7 @@ from haven.contracts import (
     Conversation,
     ConversationCreate,
     ConversationDetail,
+    Emergency,
     ExplainRequest,
     MessageCreate,
     Reference,
@@ -82,9 +83,12 @@ async def send_message(conversation_id: str, body: MessageCreate, request: Reque
         v.get_member(body.member_id)
     for fid in body.attachments:
         v.get_file(fid)
+    options = {"keep_member": body.keep_member}
+    if body.lab_ids:
+        options["lab_ids"] = body.lab_ids
     if not body.import_ids:
         return sse_response(b.answer(conversation_id, body.content, body.attachments, body.member_id,
-                                     keep_member=body.keep_member))
+                                     **options), vault=v)
     # Imports started with this question (vault): staged for the user message the brain is
     # about to save; unknown or locked ids are dropped; cleared however the stream ends.
     v.stage_message_imports(conversation_id, body.import_ids)
@@ -92,12 +96,18 @@ async def send_message(conversation_id: str, body: MessageCreate, request: Reque
     async def with_imports():
         try:
             async for event in b.answer(conversation_id, body.content, body.attachments, body.member_id,
-                                         keep_member=body.keep_member):
+                                         **options):
                 yield event
         finally:
             v.clear_staged_imports(conversation_id)
 
-    return sse_response(with_imports())
+    return sse_response(with_imports(), vault=v)
+
+
+@router.post("/ask/screen", response_model=Emergency | None)
+def screen_before_wait(body: MessageCreate, request: Request) -> Emergency | None:
+    """Screen a question before the interface waits for an attached page to finish reading."""
+    return brain(request).screen_before_wait(body.content, body.member_id, keep_member=body.keep_member)
 
 
 @router.post("/explain", responses=SSE_RESPONSE)
@@ -106,7 +116,9 @@ async def explain(body: ExplainRequest, request: Request):
     b = brain(request)
     record = vault(request).get_record(body.record_id)
     _check_member(request, record.member_id)
-    return sse_response(b.explain(body.record_id))
+    if record.held:
+        raise BadRequest("Confirm this result in Add a record before asking about it.")
+    return sse_response(b.explain(body.record_id), vault=vault(request))
 
 
 @router.get("/suggestions", response_model=list[Suggestion])
@@ -119,8 +131,17 @@ async def suggestions(request: Request, member_id: str | None = None) -> list[Su
 @router.get("/references/{reference_id}", response_model=Reference)
 def get_reference(reference_id: str, request: Request) -> Reference:
     """A bundled reference text (haven/knowledge), shown behind a source chip."""
-    from haven.knowledge import references
+    from haven.knowledge import care, guides, references
 
+    if note := care.BY_ID.get(reference_id):
+        return Reference(id=note.id, title=note.title,
+                         source=f"Haven’s summary of {note.source} guidance", updated=guides.CHECKED,
+                         summary_md=note.text, url=note.url)
+    if guide := guides.BY_ID.get(reference_id):
+        summary = (f"{guide.insight}\n\n{guide.detail}\n\n**A question for your clinician**\n\n"
+                   f"{guide.question}\n\n_Based on MedlinePlus, National Library of Medicine._")
+        return Reference(id=guide.id, title=guide.title, source="Haven’s reading guides",
+                         summary_md=summary, url=guide.url, updated=guides.CHECKED)
     services_home = request.app.state.services.home
     ref = references.get(reference_id, home=services_home)
     if ref is None:

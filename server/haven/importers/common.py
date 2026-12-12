@@ -214,6 +214,8 @@ def parse_range(text: str | None) -> RefRange:
     t = clean_text(text)
     # "150,000-400,000" (thousands) and "3,5-5,1" (decimal commas, as on European reports)
     u = re.sub(r"(?<=\d),(?=\d{1,2}(?!\d))", ".", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t))
+    # Keep the decimal in e.g. ".4 - 1.2", "0 - .005" and "<,5".
+    u = re.sub(r"(?<![\w.,])[.,](?=\d)", "0.", u)
     m = _RANGE_DASH.search(u)
     if m:
         lo, hi = float(m["lo"].replace(",", ".")), float(m["hi"].replace(",", "."))

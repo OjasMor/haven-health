@@ -19,7 +19,7 @@ from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 
 from haven import config
-from haven.api.deps import ERROR_RESPONSES, SSE_RESPONSE, import_queue, services, vault
+from haven.api.deps import ERROR_RESPONSES, SSE_RESPONSE, import_queue, require_shell, services, vault
 from haven.contracts import Import, new_id, ImportPasswordRequest, ImportPathRequest, ReviewRequest, Source
 from haven.errors import BadRequest, Conflict, error_body
 from haven.sse import sse_response
@@ -55,6 +55,24 @@ def _staging(request: Request) -> Path:
     return Path(tempfile.mkdtemp(prefix="up-", dir=d))
 
 
+@router.post("/iphone", response_model=Import)
+async def receive_iphone(request: Request, member_id: str) -> Import:
+    """Only the native receive sheet can submit a reviewed HealthKit snapshot."""
+    from haven.importers import iphone
+
+    require_shell(request)
+    v = vault(request)
+    v.get_member(member_id)
+    v.check_access(member_id)
+    payload = bytearray()
+    async for chunk in request.stream():
+        if len(payload) + len(chunk) > iphone.MAX_BYTES:
+            raise BadRequest("Send fewer readings at once.")
+        payload.extend(chunk)
+    records = await asyncio.to_thread(iphone.records, payload, member_id)
+    return await asyncio.to_thread(v.import_iphone, member_id, records)
+
+
 @router.post("", response_model=list[Import], status_code=202)
 async def create_imports(
     request: Request,
@@ -66,6 +84,7 @@ async def create_imports(
     q = await _started(request)
     if member_id:
         vault(request).get_member(member_id)
+        vault(request).check_access(member_id)
     if not files:
         raise BadRequest("Choose a file to add.")
     stage = _staging(request)
@@ -201,6 +220,8 @@ async def import_path(body: ImportPathRequest, request: Request) -> list[Import]
     Folders are walked without following symlinks.
     """
     q = await _started(request)
+    if body.member_id:
+        vault(request).check_access(body.member_id)
     raw = (body.path or "").strip()
     if not raw or "\x00" in raw:
         raise BadRequest("Choose a file or folder to add.")
@@ -303,6 +324,7 @@ async def import_password(import_id: str, body: ImportPasswordRequest, request: 
     """Open a password-protected file (Import.needs == "password") and carry on reading it.
     The password is kept in memory for that one read and never stored."""
     q = await _started(request)
+    await asyncio.to_thread(vault(request).get_import_checked, import_id)
     return await q.provide_password(import_id, body.password)
 
 
@@ -313,11 +335,12 @@ async def review_import(import_id: str, body: ReviewRequest, request: Request) -
     Haven read (``needs == "review"``)."""
     q = await _started(request)
     v = vault(request)
+    imp = await asyncio.to_thread(v.get_import_checked, import_id)
+    if body.member_id:
+        v.check_access(body.member_id)
     want = request.headers.get("if-match")
-    if want:
-        imp = await asyncio.to_thread(v.get_import_checked, import_id)
-        if want.strip() != await asyncio.to_thread(review_tag, v, imp):
-            return _stale(imp, v)
+    if want and want.strip() != await asyncio.to_thread(review_tag, v, imp):
+        return _stale(imp, v)
     try:
         return await q.review(import_id, body)
     except Conflict as exc:
@@ -335,10 +358,12 @@ def _stale(imp: Import, v, message: str | None = None) -> JSONResponse:
 @router.post("/{import_id}/cancel", response_model=Import)
 async def cancel_import(import_id: str, request: Request) -> Import:
     q = await _started(request)
+    await asyncio.to_thread(vault(request).get_import_checked, import_id)
     return await q.cancel(import_id)
 
 
 @router.post("/{import_id}/retry", response_model=Import)
 async def retry_import(import_id: str, request: Request) -> Import:
     q = await _started(request)
+    await asyncio.to_thread(vault(request).get_import_checked, import_id)
     return await q.retry(import_id)

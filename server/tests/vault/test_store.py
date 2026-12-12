@@ -733,16 +733,20 @@ def test_one_report_from_abroad_does_not_flip_a_trend(vault, ada) -> None:
                             ref_low=20, ref_high=41))
     s = vault.lab_series(ada.id)[0]
     assert s.key == "hba1c" and s.unit == "%" and s.count == 4  # US setting: %, not the newest unit
-    assert (s.ref_low, s.ref_high) == (4.8, 5.6)  # the range printed in %
+    # Each report keeps its own limits. The header uses the latest pair, converted.
+    assert (s.ref_low, s.ref_high) == (3.98, 5.9)
+    assert (s.points[0].ref_low, s.points[0].ref_high) == (4.8, 5.6)
+    assert s.latest.original_unit == "mmol/mol" and s.latest.original_value == 52
     assert [p.value for p in s.points][-1] == 6.91  # 52 mmol/mol
-    assert [p.flag for p in s.points] == ["normal", "high", "high", "high"]  # all against 4.8-5.6
+    assert [p.flag for p in s.points] == ["normal", "high", "high", "high"]
     vault.update_settings(SettingsPatch(units="metric"))
     m = vault.lab_series(ada.id)[0]
     assert m.unit == "mmol/mol" and (m.ref_low, m.ref_high) == (20, 41)
-    # every point agrees with the range shown: 5.8 % is 39.9 mmol/mol, inside 20-41
+    # A change of units used to silently mark the older high results normal.
+    assert [p.flag for p in m.points] == [p.flag for p in s.points]
+    assert all(p.range_source == "record" for p in m.points)
     for p in m.points:
-        inside = m.ref_low <= p.value <= m.ref_high
-        assert (p.flag == "normal") == inside, (p.value, p.flag)
+        assert (p.flag == "normal") == (p.ref_low <= p.value <= p.ref_high)
     # Records keep each result's own flag from its own report
     assert {r.flag for r in vault.list_records(RecordQuery(member_id=ada.id, kinds=["lab"])).items} == {"normal", "high"}
 

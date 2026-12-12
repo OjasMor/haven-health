@@ -806,6 +806,30 @@ def draw_ecg(samples: list[float], rate: float) -> bytes:
 # ---------------------------------------------------------------- the importer
 
 
+def _clinical_records(src: ExportSource, ctx: JobContext | None = None) -> Iterator[dict]:
+    """Read attached provider exports locally. A malformed entry has no usable facts."""
+    from haven.importers import fhir
+
+    for item in src.clinical:
+        if ctx:
+            ctx.check()
+        try:
+            yield from fhir.resources_from_bytes(src.read(item), src.name_of(item))
+        except (ImportProblem, ValueError):
+            continue
+
+
+def _identity(src: ExportSource, clinical: PatientHint | None = None) -> PatientHint | None:
+    from haven.importers.identity import PatientCheck
+
+    me = read_me(src)
+    check = PatientCheck()
+    check.observe(hint(None, me.get("HKCharacteristicTypeIdentifierDateOfBirth") or None,
+                       me.get("HKCharacteristicTypeIdentifierBiologicalSex")))
+    check.observe(clinical)
+    return check.patient
+
+
 class AppleHealthImporter(BaseImporter):
     name = "apple_health"
     source = "apple_health"
@@ -826,11 +850,11 @@ class AppleHealthImporter(BaseImporter):
         if src is None:
             return None
         try:
-            me = read_me(src)
+            from haven.importers import fhir
+
+            return _identity(src, fhir.check_patient(_clinical_records(src)))
         finally:
             src.close()
-        return hint(None, me.get("HKCharacteristicTypeIdentifierDateOfBirth") or None,
-                    me.get("HKCharacteristicTypeIdentifierBiologicalSex"))
 
     async def run(self, ctx: JobContext) -> None:
         await asyncio.to_thread(self._run, ctx)
@@ -856,6 +880,14 @@ class AppleHealthImporter(BaseImporter):
                 buf.clear()
 
         w = who(ctx.vault, ctx.member_id)
+        # Validate all clinical identities before the streaming XML importer
+        # can commit even the first batch of Health measurements.
+        result = None
+        if src.clinical:
+            from haven.importers import fhir
+
+            result = fhir.map_resources(_clinical_records(src, ctx), member_sex=w.sex, birth_date=w.birth_date)
+            ctx.patient = _identity(src, result.patient)
         agg = Aggregator(emit, sex=w.sex, birth_date=w.birth_date)
         parser = Parser(agg)
         ctx.progress(0.01, "Opening your Health export…", force=True)
@@ -872,35 +904,20 @@ class AppleHealthImporter(BaseImporter):
             except _Partial:
                 partial = True
         me = agg.me
-        if me:
+        if me and ctx.patient is None:
             ctx.patient = hint(None, me.get("HKCharacteristicTypeIdentifierDateOfBirth") or None,
                                me.get("HKCharacteristicTypeIdentifierBiologicalSex"))
         ctx.progress(0.8, "Adding up each day…", force=True)
         agg.finish()
         commit_drafts(ctx, buf)
         buf.clear()
-        # Health Records from providers (FHIR), if the person connected any.
-        if src.clinical:
-            from haven.importers import fhir
-
+        if result is not None:
             ctx.progress(0.88, "Reading your health records…", force=True)
-            resources = []
-            for item in src.clinical:
-                ctx.check()
-                try:
-                    resources.extend(fhir.resources_from_bytes(src.read(item), src.name_of(item)))
-                except (ImportProblem, ValueError):
-                    continue
-            sex = None
-            try:
-                sex = ctx.vault.get_member(ctx.member_id).sex if ctx.member_id else None
-            except Exception:
-                sex = None
-            result = fhir.map_resources(resources, member_sex=sex)
             for d in result.drafts:
                 d.detail = {**d.detail, "via": "Health Records"}
             fhir.store_attachments(ctx, result)
             commit_drafts(ctx, result.drafts)
+            ctx.review = any(d.held for d in result.drafts)
         if src.ecgs:
             ctx.progress(0.95, "Reading your ECGs…", force=True)
             ecg_drafts = []
@@ -925,5 +942,7 @@ class AppleHealthImporter(BaseImporter):
         ctx.note = f"Read {agg.records:,} Health measurements{span}, saved as daily summaries."
         ctx.title = "Apple Health export" + (f", {agg.min_day[:4]}" if agg.min_day and agg.min_day[:4] == (agg.max_day or "")[:4]
                                              else f", {agg.min_day[:4]} to {agg.max_day[:4]}" if agg.min_day and agg.max_day else "")
+        if result and result.excluded_results:
+            ctx.note += " Check your final reports for incomplete or unsupported observations left out of Haven."
         if partial:
             ctx.note += " The end of the file was damaged, so the last part could not be read."

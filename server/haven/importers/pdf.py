@@ -100,46 +100,32 @@ def quick_text(data: bytes) -> str:
     return "\n\f".join(page_texts(reader))
 
 
-def _pdfium_doc(src: Path | bytes, password: str | None):
-    import pypdfium2 as pdfium
-
-    return pdfium.PdfDocument(bytes(src) if isinstance(src, (bytes, bytearray)) else str(src), password=password)
-
-
 def render_preview(src: Path | bytes, password: str | None = None, *, width: int = 1400) -> bytes | None:
+    from haven.importers.pdf_pages import document
+
     try:
-        doc = _pdfium_doc(src, password)
-    except Exception:
-        return None
-    try:
-        if len(doc) == 0:
-            return None
-        page = doc[0]
-        w = page.get_width() or 612
-        img = page.render(scale=width / w).to_pil()
-        if img.mode != "RGB":
-            img = img.convert("RGB")
+        with document(src, password) as pages:
+            img, _ = pages.render(0, width=width)
         buf = io.BytesIO()
         img.save(buf, "PNG", optimize=True)
         return buf.getvalue()
-    finally:
-        doc.close()
+    except Exception:
+        return None
 
 
 def ocr_pages(src: Path | bytes, password: str | None, pages: list[int], ctx: JobContext | None = None) -> dict[int, str]:
+    from haven.importers.pdf_pages import document
+
     out: dict[int, str] = {}
-    doc = _pdfium_doc(src, password)
-    try:
+    with document(src, password) as doc:
         for n, i in enumerate(pages):
             if ctx:
                 ctx.check()
                 ctx.progress(0.15 + 0.45 * n / max(len(pages), 1), "Reading the scanned pages…")
-            if i >= len(doc):
+            if i >= doc.count:
                 continue
-            img = doc[i].render(scale=OCR_SCALE).to_pil()
+            img, _ = doc.render(i, scale=OCR_SCALE)
             out[i] = ocr.recognise(img).text
-    finally:
-        doc.close()
     return out
 
 
@@ -203,9 +189,11 @@ def ingest_text(ctx: JobContext, doc: DocText, *, file_id: str | None, fallback_
                 photo: bool = False) -> None:
     """Text -> document record + whatever the deterministic readers find. Runs in a thread."""
     text = doc.text
+    parsed = labtext.parse_report(text)
+    if doc.ocr_used and parsed.page_headers:
+        raise ImportProblem("This scan lists several dates. Add one report at a time so the dates stay separate.")
     if file_id:
         ctx.vault.set_file_text(file_id, text[:500_000])
-    parsed = labtext.parse_report(text)
     ctx.patient = labtext.patient_hint(parsed)
     w = who(ctx.vault, ctx.member_id)
     # OCR text is less certain than a text layer: rows read from a photo get a lower score
@@ -225,7 +213,9 @@ def ingest_text(ctx: JobContext, doc: DocText, *, file_id: str | None, fallback_
         # A picture (photo or scan) is always read by the main helper looking at the picture
         # itself: OCR drops shaded lines, joins columns and misreads numbers under glare, so
         # what the text pass found here is only a held first draft (L11).
-        needs_model = True
+        # A later background read has no password. Keep the OCR draft for
+        # review without saving a secret or queueing a read that cannot open it.
+        needs_model = not bool(getattr(ctx, "password", None))
     document = Draft(
         kind="document", title=title, summary=summary, occurred_at=when, status="completed",
         provider={"quest": "Quest Diagnostics", "labcorp": "Labcorp"}.get(h.vendor or "") or h.ordering,
@@ -261,16 +251,18 @@ def ingest_text(ctx: JobContext, doc: DocText, *, file_id: str | None, fallback_
             ctx, tagging.without_table_rows(text, parsed.rows), when=when, file_id=file_id, kinds=kinds,
             existing=[d.title for d in drafts if d.kind in ("condition", "medication")]
             + parsed.medications + parsed.diagnoses)
-    if doc.ocr_used or any(d.held for d in drafts):
+    if (doc.ocr_used and (needs_model or drafts)) or any(d.held for d in drafts):
         # The document waits with its items: its summary names results the person has not
         # confirmed yet, so it is not in Records or search until the review (QA).
         document.held = True
     commit_drafts(ctx, [document, *drafts], file_id=file_id)
     ctx.title = import_title(parsed, document.title, doc.pages, photo=photo)
-    if doc.ocr_used and len(drafts) > 0:
-        # Values read off a picture are checked by the person before they count.
+    if any(d.held for d in drafts):
+        # Picture values and ambiguous numbers need an explicit check.
         ctx.review = True
-    if doc.ocr_used and drafts:
+    if doc.ocr_used and not needs_model:
+        ctx.note = ("Haven read the scan with text recognition only. Check it against the original.")
+    elif doc.ocr_used and drafts:
         ctx.note = ("Read from a picture: please check each item against it. Lines that were hard "
                     "to read may be missing until Haven has looked at the picture itself.")
     elif doc.ocr_used and needs_model:
@@ -347,8 +339,9 @@ class PdfImporter(BaseImporter):
             reader = open_reader(path)
         except (NeedsPassword, ImportProblem):
             return None
-        texts = page_texts(reader)[:2]
-        return labtext.patient_hint(labtext.parse_report("\n".join(texts)))
+        texts = page_texts(reader)
+        labtext.check_identity("\n\f\n".join(texts))
+        return labtext.patient_hint(labtext.parse_report("\n\f\n".join(texts[:2])))
 
     async def run(self, ctx: JobContext) -> None:
         await asyncio.to_thread(self._run, ctx)
@@ -373,7 +366,9 @@ class PdfImporter(BaseImporter):
                         ocr_used = True
             elif len(thin) == len(texts):
                 ctx.note = "This PDF is a scan, and Haven could not read the text in it on this Mac."
-        text = "\n\f\n".join(texts).strip()
+        # Keep empty leading and trailing pages aligned with the original.
+        text = "\n\f\n".join(t.replace("\f", "\n") for t in texts) if any(t.strip() for t in texts) else ""
+        labtext.check_identity(text)
         if ctx.file_id:
             png = render_preview(ctx.path, ctx.password)
             if png:

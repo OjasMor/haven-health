@@ -162,6 +162,9 @@ class LlamaProcess:
                 network.listen(self.address)  # Settings' offline proof lists it
                 return
             except _EarlyExit as exc:
+                # The next spawn replaces self.proc. Finish the old supervisor's
+                # pipe now, on the same loop that opened it.
+                await self.close_pipe()
                 if attempt < 2 and "bind" in exc.tail.lower():
                     continue  # someone took the port between our check and the bind
                 raise ModelUnavailable(COULD_NOT_START) from exc
@@ -196,7 +199,9 @@ class LlamaProcess:
 
     async def _wait_healthy(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
-        async with httpx.AsyncClient(timeout=2.0) as http:
+        # Even the health check sends the model server’s bearer token.
+        # A machine-wide HTTP proxy must never receive a loopback request.
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as http:
             while True:
                 if not self.alive:
                     raise _EarlyExit(self.log_tail())
@@ -241,16 +246,18 @@ class LlamaProcess:
                     os.killpg(proc.pid, signal.SIGKILL)
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(proc.wait(), 5)
-        self.close_pipe()
+        await self.close_pipe()
         for f in (self.key_file, self.pid_file):
             with contextlib.suppress(OSError):
                 f.unlink()
 
-    def close_pipe(self) -> None:
-        """Close our end of the supervisor's lifeline (lets asyncio free the transport)."""
-        if self.proc is not None and self.proc.stdin is not None:
-            with contextlib.suppress(Exception):
-                self.proc.stdin.close()
+    async def close_pipe(self) -> None:
+        """Finish closing the supervisor's lifeline before its event loop goes away."""
+        writer = self.proc.stdin if self.proc is not None else None
+        if writer is not None:
+            writer.close()
+            with contextlib.suppress(ConnectionError, TimeoutError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=2)
 
     def log_tail(self, n: int = 4000) -> str:
         try:

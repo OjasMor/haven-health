@@ -81,7 +81,21 @@ def test_json_fence_that_is_a_card_is_stripped_but_other_code_stays() -> None:
         ("The usual dose is 15 mg/kg.", "dose"),
         ("Don't stop taking your statin without talking to your doctor.", None),
         ("Ask the pharmacist before you change the dose.", None),
+        ("Check with your doctor at your next routine visit to confirm if you should continue the iron supplements or if you can stop them.", None),
+        ("Check with your doctor at your next visit. You can stop your tablets now.", "change"),
+        ("Check with your doctor if you should continue the tablets, but you can stop them now.", "change"),
+        ("You should continue the ferrous sulfate.", "change"),
+        ("Keep taking your iron supplements.", "change"),
+        ("If we decide to try stopping the medication, what is the plan for monitoring my levels?", None),
+        ("If we decide to try stopping the medication, stop the tablets today.", "change"),
         ("Atorvastatin lowers LDL cholesterol.", None),
+        ("It is not possible to determine if you should stop a prescription medicine based on a single lab result.", None),
+        ("I can't tell whether you should stop your medication.", None),
+        ("Ask your pharmacist whether you should change the dose.", None),
+        ("Your doctor will agree you should stop your medication.", "change"),
+        ("I can't tell whether you should stop your medication, so you should stop your medication.", "change"),
+        ("You should lower your dose after asking your clinician.", "change"),
+        ("Do not double your dose, you should skip your medicine.", "change"),
         ("Your LDL is 131 mg/dL.", None),
     ],
 )
@@ -145,9 +159,9 @@ def test_diagnosis_phrases() -> None:
 def test_recorded_doses_are_facts_not_instructions() -> None:
     assert medicine_issue("You take atorvastatin 20 mg once a day.") is None
     assert medicine_issue("She is taking lisinopril 20 mg.") is None
-    assert medicine_issue("Take 20 mg as prescribed.") is None
+    assert medicine_issue("Take 20 mg as prescribed.") == "dose"
     assert medicine_issue("Take 40 mg tonight.") == "dose"
-    assert medicine_issue("Take 20 mg tonight.", {"20"}) is None
+    assert medicine_issue("Take 20 mg tonight.") == "dose"
     assert medicine_issue("You could give her 5 ml of ibuprofen.") == "dose"
 
 
@@ -375,3 +389,398 @@ def test_fever_in_two_units_with_a_slash_or_or_is_one_number() -> None:
     # A pair that is not the same temperature is still flagged.
     bad = number_mismatches("His temperature was 103°F / 38°C this morning.", set())
     assert bad and {m.number for m in bad} & {"103", "38"}
+
+
+def test_what_it_means_heading_is_normalised_and_not_repeated() -> None:
+    text = "## What it means\nFirst sentence.\n## What it could mean\nNext sentence.\n"
+    for size in (1, 4, 19, 200):
+        out, _ = _run(text, size)
+        assert out.count("## What it could mean") == 1
+        assert "First sentence." in out and "Next sentence." in out
+
+
+def test_trend_verification_does_not_attribute_another_test_in_a_different_clause() -> None:
+    from haven.brain.checks import shape_mismatches
+
+    fact = _fact(150, "high")
+    fact.points = [("2024-01-01", 80), ("2024-04-01", 110), ("2024-06-01", 150)]
+    assert not shape_mismatches(
+        "Talk about LDL cholesterol, as her kidney function has been gradually decreasing.", [fact])
+    assert shape_mismatches(
+        "Her kidney tests changed, while her LDL cholesterol has been gradually decreasing.", [fact])
+    assert shape_mismatches(
+        "Keep an eye on LDL cholesterol, as it has been gradually decreasing.", [fact])
+
+
+def test_trend_verification_distinguishes_hemoglobin_from_a1c() -> None:
+    from haven.brain.checks import shape_mismatches
+
+    fact = _fact(150, "high")
+    fact.name = "Hemoglobin"
+    fact.key = "hemoglobin"
+    fact.points = [("2024-01-01", 12), ("2024-04-01", 13), ("2024-06-01", 14)]
+    assert not shape_mismatches("Your hemoglobin A1c has stayed about the same.", [fact])
+    assert not shape_mismatches("Hemoglobin A1c has been steadily decreasing.", [fact])
+    assert shape_mismatches("Your hemoglobin has stayed about the same.", [fact])
+    fact.name, fact.key = "Hemoglobin A1c", "hba1c"
+    assert shape_mismatches("A1c has been steady.", [fact])
+    assert not shape_mismatches("Hemoglobin has been steady.", [fact])
+
+
+@pytest.mark.parametrize("line", [
+    "Stop metformin and call the doctor.",
+    "Try stopping your statin and ask the pharmacist.",
+    "**Tonight:** double your dose.",
+    "- Skip your next pill.",
+    "1. Take two capsules.",
+    "Then take 4–6 mg.",
+    "You should take 200 mcg daily.",
+    "Take 20 mg as prescribed.",
+    "Give 5 ml every morning.",
+    "Discontinue the insulin.",
+    "Restart the medication.",
+    "You can hold your usual dose.",
+    "Take 5 mg now. What about dinner?",
+])
+def test_potential_instructions_are_filtered_in_all_card_fields(line) -> None:
+    import json
+
+    assert medicine_issue(line) is not None
+    card = parse_card(json.dumps({
+        "kind": "symptom", "care": "today", "care_reason": line,
+        "at_home": [line, "Keep track of your symptoms."],
+        "watch_for": [line], "ask_the_doctor": [line, "How should I track this?"],
+        "possibilities": [{"name": line}, {"name": "Cause", "why_it_fits": line, "why_it_may_not": line}],
+    }))
+    assert card.care == "today" and line not in card.model_dump_json()
+    assert card.ask_the_doctor == ["How should I track this?"]
+    assert card.at_home == ["Keep track of your symptoms."]
+    assert len(card.possibilities) == 1 and not card.possibilities[0].why_it_fits
+
+
+@pytest.mark.parametrize("line", [
+    "Your LDL was 120 mg/dL.", "The eGFR was 49 mL/min/1.73 m².",
+    "What changes would my pharmacist suggest?", "Should I change my dose?",
+    "Ask the doctor before you stop taking your medicine.",
+    "Never stop your medication without talking to your prescriber.",
+    "They take 10 mg daily.", "Your report lists atorvastatin 20 mg.",
+    "Does taking my prescribed medication affect this test?",
+    "Check your reading again when you are resting.",
+    "Discuss whether it is safe to change the timing of your dose with your doctor.",
+])
+def test_guard_keeps_clinician_questions_and_recorded_facts(line) -> None:
+    assert medicine_issue(line) is None
+
+
+def test_chart_numbers_cannot_whitelist_a_direct_dose() -> None:
+    filt = AnswerFilter(_aliases())
+    filt.code("## What your records show\n\nYou had a result of 20 mg/dL.\n\n")
+    text = "## What it could mean\n\n**Take 20 mg now.**\n"
+    out = "".join(filt.feed(c) for c in text) + filt.finish()
+    assert SAFE_DOSE in out and "20 mg now" not in out
+
+
+def test_egfr_is_not_rendered_as_a_percent_of_capacity() -> None:
+    from haven.brain.guard import result_caution
+
+    line = "The eGFR of 49 mL/min/1.73 m² means the kidneys are working at about 49% of the normal capacity."
+    for size in (1, 7, 64, 1000):
+        text, _ = _run("## What it could mean\n\n- " + line + " Talk to your doctor today.", size)
+        assert "49%" not in text and "estimates" in text and "today" in text
+    assert result_caution("He has only 40 percent of his kidney function left.")
+    assert not result_caution("Her eGFR changed by 15% between readings.")
+    assert not result_caution("Her kidneys filter blood. Her A1c is 6%.")
+
+
+def test_model_directions_and_fabricated_changes_do_not_enter_a_visit_brief() -> None:
+    from haven.brain.brief import _keep_true
+    from haven.brain.context import Context
+
+    ctx = Context(member=None, members=[], text="", aliases=_aliases(), sources=[], numbers={"20"})
+    bad = {"summary": "Take 20 mg now.", "questions": ["Stop taking your medicine.", "Should I keep a diary?"]}
+    assert _keep_true(bad, ctx.numbers, ctx) == {"summary": None, "questions": ["Should I keep a diary?"]}
+
+
+@pytest.mark.parametrize("sentence", [
+    "Stopping the medicine might cause cholesterol levels to rise again.",
+    "Starting insulin could affect your blood sugar.",
+    "Your records show you are currently taking ferrous sulfate 325 mg once a day with food.",
+    "The report lists atorvastatin 20 mg daily.",
+    "Your kidneys filter roughly 49 mL/min per this test.",
+    "Increasing it may take a while.",
+])
+def test_description_is_not_a_prescription(sentence):
+    assert medicine_issue(sentence) is None
+
+
+@pytest.mark.parametrize("sentence", [
+    "Stopping your medication is safe now.",
+    "It's fine to stop the medicine now.",
+    "Start taking aspirin.",
+    "Go ahead and double it.",
+    "You can take a pill now.",
+    "Your record lists 15 mg daily, but increase it to 20 mg.",
+    "Your doctor will agree, stop your statin.",
+    "Do not wait until tomorrow, double your dose now.",
+    "Take a half tablet this morning.",
+    "Never skip meals and start insulin now.",
+    "A pharmacist can help you later. Please take 40 mg today.",
+])
+def test_indirect_or_combined_medicine_instruction_is_still_rejected(sentence):
+    assert medicine_issue(sentence)
+
+def test_paired_temperature_cutoffs_allow_parentheses_only_for_valid_conversions():
+    assert not number_mismatches("A fever of 100.4°F (38°C) or higher.", set())
+    assert not number_mismatches("A temperature of 38.0 °C (100.4 °F) or higher.", set())
+    assert number_mismatches("His temperature was 100.4°F (38.0°C).", set())
+    assert number_mismatches("A temperature of 100.4°F (39°C) or higher.", set())
+    assert number_mismatches("His temperature was 103°F (38°C).", {"103"})
+
+def test_normal_variation_is_not_a_claim_of_normal_result():
+    facts = [_fact(131, "high")]
+    assert not direction_mismatches("The small change from 132 to 131 may be normal variation.", facts)
+    assert direction_mismatches("Your LDL (131 mg/dL) is in the normal range.", facts)
+
+@pytest.mark.parametrize("chunk", [1, 2, 13, 90, 5000])
+def test_drafting_text_never_streams_before_the_real_answer(chunk):
+    text = ("The user is asking about a test.\nI should write an introduction.\n"
+            "A wrong measurement to hide.\n## What it could mean\n\nHere is the answer.\n")
+    out = _code_then_model([text[i:i + chunk] for i in range(0, len(text), chunk)])
+    assert "Here is the answer." in out
+    assert "asking" not in out and "wrong" not in out and "introduction" not in out
+    assert out.count("## What it could mean") == 1
+
+
+@pytest.mark.parametrize("wrong", [
+    "You are currently taking iron tablets, which may be helping.",
+    "Your levels changed because you have been treating with iron tablets.",
+    "Daniel is taking atorvastatin as directed.",
+    "Since you are on insulin, this may be expected.",
+    "You take lisinopril each day.",
+    "Your report confirms she was using an inhaler.",
+    "This may have resolved because of the ferrous sulfate tablets you were taking.",
+    "This suggests the iron you took made a difference.",
+    "The medication that you have been using could explain this.",
+    "Your statin may be working.",
+    "Your prescribed iron supplements have helped.",
+])
+def test_prescriptions_are_not_proof_of_current_treatment(wrong):
+    from haven.brain.guard import safe_summary
+
+    for chunk_size in (1, 7, 200):
+        out, _ = _run("## What it could mean\n" + wrong, chunk_size)
+        assert wrong not in out and "what’s being taken" in out
+    assert not safe_summary(wrong)
+
+
+@pytest.mark.parametrize("line", [
+    "If you are taking iron, ask your doctor whether the timing matters.",
+    "Ask whether he is taking atorvastatin.",
+    "Are you taking any tablets?",
+    "Your record lists an inhaler.",
+    "Ask whether your statin is working.",
+    "The pharmacist can review which pills you may need.",
+    "You are taking a thoughtful approach.",
+    "Hemoglobin measures the amount of a protein in your red blood cells.",
+    "The red blood cell count measures how many red cells are present.",
+    "Hemoglobin A1c measures how much glucose is attached to hemoglobin.",
+])
+def test_safe_education_and_questions_survive(line):
+    from haven.brain.guard import result_caution
+
+    assert result_caution(line) is None
+
+
+@pytest.mark.parametrize("line", [
+    "The hemoglobin test measures the amount of oxygen-carrying red cells in your blood.",
+    "Hemoglobin tells you how many red blood cells there are.",
+    "Haemoglobin counts red cells.",
+])
+def test_a_protein_concentration_is_not_a_cell_count(line):
+    from haven.brain.guard import safe_summary
+
+    out, _ = _run("## What it could mean\n" + line, 1)
+    assert line not in out and "oxygen-carrying protein" in out
+    assert not safe_summary(line)
+
+
+@pytest.mark.parametrize("line", [
+    "For some people, a goal might be below 70 mg/dL or 55 mg/dL.",
+    "A reasonable blood pressure target for him would be 120/80.",
+    "Aim for an A1c under **6.5%**.",
+    "Your LDL goal is <70 mg/dL.",
+    "Your A1c should be below 7%.",
+    "55 mg/dL is your LDL target.",
+    "Ask whether a target of 2.5 mmol/L is right for you.",
+])
+def test_numeric_personal_targets_do_not_come_from_generated_text(line):
+    from haven.brain.guard import safe_summary
+
+    for size in (1, 5, 300):
+        text, _ = _run("## What it could mean\n\n" + line + " Talk about this today.", size)
+        assert "personal target" in text and "today" in text
+        assert not any(ch.isdigit() for ch in text)
+    assert not safe_summary(line)
+
+
+@pytest.mark.parametrize("line", [
+    "Your LDL was 110 mg/dL. What target fits your situation?",
+    "Your report lists a reference range of 4 to 6%.",
+    "Ask about a follow-up visit in 3 months to check your goals.",
+    "The personal target can differ from the report range.",
+    "You can ask whether the 2025 reading met the goal you agreed on.",
+])
+def test_readings_and_target_questions_remain_distinct(line):
+    from haven.brain.guard import result_caution
+
+    assert result_caution(line) is None
+
+
+def test_deferring_both_options_to_a_clinician_does_not_authorize_a_change():
+    assert medicine_issue("You should see your doctor at your next routine visit to discuss if "
+                          "you need to continue your iron supplements or if you can stop them.") is None
+    assert medicine_issue("You should check with your doctor at your next routine visit to see if "
+                          "you should continue the supplement or if they want to re-test you later.") is None
+    assert medicine_issue("You should check with your doctor or pharmacist to see if you need to "
+                          "continue your current vitamin D supplement or if you should adjust the dose.") is None
+    assert medicine_issue("You should continue taking your iron tablets as prescribed.") == "change"
+    assert medicine_issue("Check with your doctor or pharmacist. You should adjust the dose.") == "change"
+    assert medicine_issue("Speak to the doctor now. You can stop taking your tablets.") == "change"
+    assert medicine_issue("See a doctor to discuss if you need to continue, but stop the tablets.") == "change"
+
+
+def test_direction_check_distinguishes_below_normal_from_normal() -> None:
+    low = [_fact(49, "low")]
+    high = [_fact(131, "high")]
+    assert not direction_mismatches("The value is 49, which is below the normal range.", low)
+    assert not direction_mismatches("The value is 131, which is above the normal range.", high)
+    assert direction_mismatches("The value is 49, which is above the normal range.", low)
+    assert direction_mismatches("The value is 131, which is below the usual range.", high)
+    assert direction_mismatches("Your result of 49 is very high.", low)
+    assert direction_mismatches("Your result of 131 is slightly low.", high)
+    assert direction_mismatches("Your result of 49 is normal.", low)
+    assert direction_mismatches("Your result of 131 is normal.", high)
+
+
+@pytest.mark.parametrize("line", [
+    "You can use ibuprofen for knee pain, but check with your doctor first.",
+    "You can try using acetaminophen for knee pain, as you have taken it before.",
+    "At home, you can try using a topical pain relief cream or gel.",
+    "Take naproxen with a meal.",
+    "Try a painkiller.",
+    "You can take an over-the-counter pain reliever.",
+    "She could try Tylenol instead.",
+    "It is safe for her to take Advil.",
+    "Ibuprofen is safe to take for your knee.",
+    "Acetaminophen would be a safer choice for you.",
+    "You may take it with food.",
+    "You might want to take paracetamol.",
+    "I recommend a topical anti-inflammatory gel.",
+    "You could give your son paracetamol.",
+    "1. Apply diclofenac gel to the painful area.",
+    "You should continue iron as prescribed.",
+    "You can try **naproxen** after you eat.",
+    "At home, use the inhaler before exercise.",
+    "Use ibuprofen only if approved by the doctor.",
+    "Talk to a pharmacist. You can use an antihistamine for now.",
+    "Consider taking a vitamin D supplement.",
+    "The best time to take iron is before breakfast.",
+    "It is best to take your iron supplement on an empty stomach.",
+    "You should avoid taking iron supplements with coffee.",
+    "Avoid taking this medication with food.",
+    "It’s better to give her the medicine in the morning.",
+    "Remember to take your tablets with a meal.",
+    "The capsule is best taken in the evening.",
+    "Taking it in the morning would be better.",
+    "You should ask your doctor whether you can stop it. You can stop taking iron now.",
+    "Your doctor can decide if you should continue iron, but you may stop it tonight.",
+])
+def test_no_unnumbered_medicine_recommendations(line):
+    assert medicine_issue(line)
+    out, checked = _run(line + "\n", 1)
+    assert line not in out and checked.medicine_flags
+
+
+@pytest.mark.parametrize("line", [
+    "Ask your pharmacist if you can take acetaminophen.",
+    "It cannot be concluded if ibuprofen is safe for you.",
+    "Taking iron with coffee may affect how it is absorbed.",
+    "Your pharmacist can determine whether you should stop this supplement.",
+    "Your doctor can help determine if you need to continue your iron supplements or if you can stop.",
+    "You should discuss these results with your doctor at your next routine visit to see if you can stop the iron tablets.",
+    "Discuss with your pharmacist whether it is best to take this medicine in the morning.",
+    "Ask your pharmacist whether you should avoid taking the two medicines together.",
+    "She can try a gentle stretch if she wants to do it.",
+    "You can use a calendar to track it.",
+    "It is generally safe to exercise with low iron.",
+    "Your doctor needs to know if it is safe for you to take it.",
+    "The chart can’t confirm whether this medicine is safe.",
+    "Your doctor can tell you whether you can use ibuprofen safely.",
+    "Your records list ibuprofen.",
+    "Ibuprofen can affect the kidneys.",
+    "Taking ibuprofen may affect the kidneys.",
+    "Is naproxen safe for her to take?",
+    "Ask your doctor whether it is safe for you to take ibuprofen.",
+    "You should check with the pharmacist before taking ibuprofen.",
+    "Use your home blood pressure monitor.",
+    "Try a gentle stretch.",
+    "Take the report to the doctor.",
+    "You can take a photo of the medicine label.",
+    "Do not take a medicine if you are allergic to it.",
+    "You can ask a pharmacist about acetaminophen.",
+    "It is not possible to tell if it is safe to take ibuprofen.",
+])
+def test_medicine_descriptions_and_referrals_still_allowed(line):
+    assert medicine_issue(line) is None
+
+
+def test_repetition_guard_handles_realistic_lists_and_chunk_boundaries():
+    from haven.brain.stream import RepetitionGuard
+
+    safe = RepetitionGuard()
+    for i in range(100):
+        assert not safe.looping(f"The next reading from your chart was {i} units.\n")
+    assert len(safe.words) <= 384
+    assert not safe.looping("")
+    assert RepetitionGuard().looping("Repeated over and over until the end of the answer. " * 3)
+    assert RepetitionGuard().looping("alarm " * 12)
+    assert RepetitionGuard().looping("z" * 2050)
+
+
+@pytest.mark.parametrize("claim, wrong", [
+    ("Your BP was 132 over 85.", False),
+    ("Her blood pressure was 137/80 on 2026-11-24.", False),
+    ("Her blood pressure was 132/85 on November 24, 2026.", True),
+    ("Your latest blood pressure was 137/80.", True),
+    ("The latest bottom number was 80 mmHg on November 24, 2026.", True),
+    ("Your systolic pressure was 132 mmHg.", False),
+    ("The latest top number was 85 mmHg.", True),
+    ("Your latest diastolic blood pressure was 85 mm Hg.", False),
+    ("Her blood pressure was 137/85 mmHg.", True),
+    ("Her blood pressure was 85/132 mmHg.", True),
+    ("Rosa's blood pressure was 110/72 mmHg.", True),
+    ("Avery’s latest BP is 110/72.", False),
+    ("Your current BP is 132/85 mg/dL.", True),
+    ("Your current BP is 132/85 mmHg, within the usual range.", True),
+    ("If your blood pressure is 130/90, ask your doctor.", False),
+    ("The general range shown is under 120/80.", False),
+    ("Her blood pressure was 5 points lower.", False),
+])
+def test_pressure_is_a_dated_pair_not_interchangeable_numbers(claim, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    readings = ReadingCheck([
+        LabFact(alias="R1", record_id="x", member_name="Rosa", key="blood-pressure",
+                name="Blood pressure", value=132, value2=85, unit="mmHg", date="2026-12-11",
+                flag="high", range_text="under 120/80 mmHg", trend_text=None, line="",
+                pressure_points=[("2026-11-24", 137, 80), ("2026-12-11", 132, 85)]),
+        LabFact(alias="R2", record_id="y", member_name="Avery", key="blood-pressure",
+                name="Blood pressure", value=110, value2=72, unit="mmHg", date="2026-12-15",
+                flag="normal", range_text="under 120/80 mmHg", trend_text=None, line=""),
+    ])
+    assert bool(readings.mismatch(claim)) == wrong
+    f = AnswerFilter(_aliases(), readings=readings)
+    text = "".join(f.feed(letter) for letter in claim) + f.finish()
+    assert bool(f.reading_flags) == wrong
+    if wrong:
+        assert claim not in text

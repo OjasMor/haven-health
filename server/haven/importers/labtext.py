@@ -13,6 +13,7 @@ reference range. Anything doubtful is left for the clerk model (``clerk.py``).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from haven.importers.common import (
@@ -20,7 +21,9 @@ from haven.importers.common import (
     parse_when, plausible, short_title,
 )
 
-VALUE = r"[<>]?\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[<>]?\.\d+"
+_DECIMAL = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\d*,\d{1,2}|\.\d+)"
+VALUE = rf"(?:(?:[<>]=?|[≤≥])\s*)?{_DECIMAL}"
+_VALUE_UNIT = re.compile(rf"(?P<value>{VALUE})\s+(?P<unit>\S+)")
 FLAG_WORDS = {
     "H": "high", "L": "low", "HH": "critical_high", "LL": "critical_low", "A": "abnormal",
     "AA": "abnormal", "HIGH": "high", "LOW": "low", "ABNORMAL": "abnormal", "ABN": "abnormal",
@@ -30,8 +33,12 @@ FLAG_WORDS = {
 _VALUE_CELL = re.compile(rf"^(?P<v>{VALUE})\s*(?P<f>HH|LL|H\*?|L\*?|AA|A|High|Low|Abnormal|Critical(?: High| Low)?|\*|!)?$", re.I)
 _FLAG_CELL = re.compile(r"^(HH|LL|H|L|AA|A|High|Low|Abnormal|Critical(?: High| Low)?)$", re.I)
 _RANGE_CORE = re.compile(
-    r"(?:(?:[<>]=?|≤|≥)\s*(?:OR\s*=\s*)?\d[\d.,]*)|(?:\d[\d.,]*\s*(?:-|–|to)\s*\d[\d.,]*)", re.I)
-_DATE_CELL = re.compile(r"^\d{1,2}/\d{1,2}/\d{2,4}$")
+    rf"(?:[<>]=?|≤|≥)\s*(?:OR\s*=\s*)?{_DECIMAL}(?![\d.,])|"
+    rf"(?<![\d.,]){_DECIMAL}\s*(?:-|–|to)\s*{_DECIMAL}(?![\d.,])", re.I)
+_DATE_CELL = re.compile(r"^(?:\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2})$")
+_HISTORY_HEADER = re.compile(
+    r"\bcurrent\s+result(?:\s+(?:(?:and|&)\s+)?flag)?\s+(?:previous|prior)\s+result"
+    r"\s+(?:(?:and|&)\s+)?date\s*units?\b", re.I)
 _LABCODE = re.compile(r"\s+(?:\d{2}|[A-Z]{2}\d?)$")
 QUALITATIVE = {
     "negative", "positive", "not detected", "detected", "reactive", "non-reactive",
@@ -73,6 +80,14 @@ class LabRow:
     raw: str
     panel: str | None = None
     page: int | None = None
+    review_reason: str | None = None
+    previous: Previous | None = None
+
+
+@dataclass(frozen=True)
+class Previous:
+    value: str
+    date: str
 
 
 @dataclass
@@ -93,6 +108,7 @@ class Parsed:
     rows: list[LabRow] = field(default_factory=list)
     medications: list[str] = field(default_factory=list)
     diagnoses: list[str] = field(default_factory=list)
+    page_headers: dict[int, Header] = field(default_factory=dict)
     allergies: list[tuple[str, str]] = field(default_factory=list)  # (substance, reaction)
 
 
@@ -119,7 +135,7 @@ _LABEL_WORD = (r"(?:date|of|birth|dob|d\.o\.b|sex|gender|age|collected|received|
 _ONLY_LABELS = re.compile(rf"(?i){_LABEL_WORD}(?:[\s/,&-]+{_LABEL_WORD})*")
 
 
-def _patient_name(text: str) -> str | None:
+def _patient_names(text: str, *, explicit_only: bool = False) -> Iterator[str]:
     """A name only from a labelled field: "Patient: …", "Name: …", "Patient Name: …" (the
     label followed by a colon, or alone at the start of a line with a wide gap after it), or
     the line under Quest's and Labcorp's "Patient
@@ -134,14 +150,15 @@ def _patient_name(text: str) -> str | None:
         return out
 
     cands = under(r"\bPatient Name") + under(r"\bPatient")
-    m = re.search(r"(?im)^\s*Patient (?:Information|Details)\b.*\n\s*([A-Z][A-Za-z'\-]+,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z]\b)?)", text)
-    if m:
-        cands.append(m[1])
+    cands += [m[1] for m in re.finditer(
+        r"(?im)^\s*Patient (?:Information|Details)\b.*\n\s*([A-Z][A-Za-z'\-]+,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z]\b)?)",
+        text)]
     # "OSEI, HARRIET DOB 04/02/1958": a name labelled by the birth date that follows it
     cands += [m[1] for m in re.finditer(
         r"(?m)^\W*([A-Z][A-Za-z'\-]+,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z]\.?)?)\s+(?:DOB|D\.O\.B\.?|Date of birth|Born)\b",
         text)]
-    cands += under(r"(?<!Test )(?<!Drug )(?<!Product )(?<!Brand )(?<!Generic )\bName")
+    if not explicit_only:
+        cands += under(r"(?<!Test )(?<!Drug )(?<!Product )(?<!Brand )(?<!Generic )\bName")
     for name in cands:
         if not name:
             continue
@@ -150,8 +167,7 @@ def _patient_name(text: str) -> str | None:
         if (re.search(r"[A-Za-z]{2}", name) and not _NOT_A_NAME.search(name) and len(name.split()) <= 5
                 and not _ONLY_LABELS.fullmatch(name.strip(" .:"))
                 and not re.search(r"\d|^(?:ID|MRN|#)\b", name)):
-            return name
-    return None
+            yield name
 
 
 def parse_header(text: str) -> Header:
@@ -163,7 +179,7 @@ def parse_header(text: str) -> Header:
         h.vendor = "labcorp"
     if re.search(r"(?i)discharge summary|discharge instructions|hospital course", text):
         h.kind = "discharge"
-    h.patient = _patient_name(text)
+    h.patient = next(_patient_names(text), None)
     from haven.importers.common import fold_ocr_digits
 
     text = fold_ocr_digits(text)  # dates below: "Collected |1/16/2026" is 11/16/2026
@@ -218,7 +234,8 @@ def _cells(line: str) -> list[str]:
     out = []
     for c in re.split(r"\s{2,}|\t|\s\|\s", line.strip()):
         # OCR leaves stray marks: "•High", "6.1 .", "0-99."
-        c = re.sub(r"^[•·*,;:.\s]+(?=[A-Za-z<>\d])", "", c.strip())
+        # In ".5" and ",5" the punctuation is part of the number.
+        c = re.sub(r"^[•·*;:\s]+(?=[A-Za-z<>≤≥\d.,])", "", c.strip())
         c = re.sub(r"(?<=[\dA-Za-z%)])\s*[.,:;•·]+$", "", c)
         if c:
             out.append(c)
@@ -270,9 +287,13 @@ def _row_from_cells(cells: list[str], raw: str) -> LabRow | None:
     if re.search(r"\d{3}-\d{3}-\d{4}|\(\d{3}\)", raw):
         return None  # phone numbers
     value = vtext = unit = rng = None
-    flag = None
+    flag = reason = None
     seen_value = False
     for i, c in enumerate(cells[1:], 1):
+        # Some exports print the value and unit together in the result cell.
+        pair = _VALUE_UNIT.fullmatch(c) if i == 1 else None
+        if pair and _unit_ok(pair["unit"]):
+            c, unit = pair["value"], pair["unit"]
         m = _VALUE_CELL.match(c)
         nxt = cells[i + 1] if i + 1 < len(cells) else ""
         if m and not seen_value and (rng is not None or _DATE_CELL.match(nxt) or re.fullmatch(r"0\d", c)):
@@ -285,8 +306,13 @@ def _row_from_cells(cells: list[str], raw: str) -> LabRow | None:
             # Labcorp prints "previous result  date" after the current one: only the first counts
             seen_value = True
             raw_v = m["v"].replace(" ", "")
-            if raw_v[0] in "<>":
+            if re.fullmatch(r"\d{1,3},\d{3}", raw_v):
                 vtext = raw_v
+                reason = "The comma could separate decimals or thousands. Check the value on the report."
+            elif raw_v[0] in "<>≤≥":
+                vtext = raw_v
+            elif re.fullmatch(r"\d*,\d{1,2}", raw_v):
+                value = parse_number(raw_v.replace(",", "."))
             else:
                 value = parse_number(raw_v)
             if m["f"]:
@@ -323,7 +349,7 @@ def _row_from_cells(cells: list[str], raw: str) -> LabRow | None:
     return LabRow(
         name=name, value_num=value, value_text=vtext, unit=fix_unit(unit),
         low=rr.low if rr else None, high=rr.high if rr else None,
-        ref_text=rr.text if rr else None, flag=flag, raw=raw,
+        ref_text=rr.text if rr else None, flag=flag, raw=raw, review_reason=reason,
     )
 
 
@@ -362,34 +388,68 @@ def is_panel_header(line: str) -> bool:
     return len(letters) >= 4 and (s.isupper() or bool(re.search(r"(?i)\bpanel\b|\bprofile\b|\bcount\b|\bcbc\b", s))) and len(_cells(s)) == 1
 
 
+def _history_row(cells: list[str], line: str) -> LabRow | None:
+    """A two-result line under the explicit current/previous/units header.
+
+    Remove the earlier cells before reading the current result. Its flag,
+    a leading lab code and the date must never slide into another column.
+    A missing current value is not evidence of a current test.
+    """
+    dates = [i for i, c in enumerate(cells) if _DATE_CELL.fullmatch(c)]
+    if not dates:
+        return _row_from_cells(cells, line)
+    if len(dates) != 1:
+        return None
+    i = dates[0]
+    if i < 3 or i + 1 >= len(cells) or not _unit_ok(cells[i + 1]):
+        return None
+    if not _VALUE_CELL.fullmatch(cells[1]) or re.fullmatch(r"0\d", cells[1]):
+        return None
+    # Only a single current value and its optional separate flag may
+    # precede the earlier result. Never guess across a broken column.
+    if i != 3 and not (i == 4 and _FLAG_CELL.fullmatch(cells[2])):
+        return None
+    if not _VALUE_CELL.fullmatch(cells[i - 1]):
+        return None
+    row = _row_from_cells(cells[:i - 1] + cells[i + 1:], line)
+    if row and row.unit and not row.review_reason:
+        row.previous = Previous(cells[i - 1], cells[i])
+    return row
+
+
 def parse_rows(text: str) -> list[LabRow]:
     rows: list[LabRow] = []
     panel: str | None = None
-    page = 1
-    for line in text.splitlines():
-        if "\f" in line:
-            page += line.count("\f")
-            line = line.replace("\f", "")
-        if not line.strip():
-            continue
-        if is_panel_header(line):
-            panel = re.sub(r"\s*\(\d{1,2}\)$", "", clean_text(line))
-            panel = panel.title() if panel.isupper() else panel
-            continue
-        cont = re.match(r"(?i)^\s*reference range\s*:\s*(.+)$", line)
-        if cont and rows and rows[-1].low is None and rows[-1].high is None:
-            rr = parse_range(cont[1])
-            if rr.low is not None or rr.high is not None:
-                prev = rows[-1]
-                prev.low, prev.high, prev.ref_text = rr.low, rr.high, rr.text
-            continue
-        cells = _cells(line)
-        row = _row_from_cells(cells, line) if len(cells) >= 2 else None
-        if row is None and len(cells) < 3:
-            row = _row_single_spaced(line)
-        if row is not None:
-            row.panel, row.page = panel, page
-            rows.append(row)
+    # Split on form feeds first. splitlines() would silently discard them.
+    for page, section in enumerate(text.split("\f"), 1):
+        history = False
+        for line in section.splitlines():
+            if not line.strip():
+                continue
+            if _HISTORY_HEADER.search(line):
+                history = True
+                continue
+            if re.match(r"(?i)^\s*(?:test|analyte|component)\b.*\b(?:results?|units?|range)\b", line):
+                history = False
+            if is_panel_header(line):
+                history = False
+                panel = re.sub(r"\s*\(\d{1,2}\)$", "", clean_text(line))
+                panel = panel.title() if panel.isupper() else panel
+                continue
+            cont = re.match(r"(?i)^\s*reference range\s*:\s*(.+)$", line)
+            if cont and rows and rows[-1].page == page and rows[-1].low is None and rows[-1].high is None:
+                rr = parse_range(cont[1])
+                if rr.low is not None or rr.high is not None:
+                    prev = rows[-1]
+                    prev.low, prev.high, prev.ref_text = rr.low, rr.high, rr.text
+                continue
+            cells = _cells(line)
+            row = _history_row(cells, line) if history else _row_from_cells(cells, line)
+            if row is None and len(cells) < 3 and not history:
+                row = _row_single_spaced(line)
+            if row is not None:
+                row.panel, row.page = panel, page
+                rows.append(row)
     return rows
 
 
@@ -481,7 +541,58 @@ def med_name(item: str) -> str:
 # ---------------------------------------------------------------- the whole thing
 
 
+
+_DATE_TOKEN = r"(?:\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4})"
+_DOB = re.compile(rf"(?i)\b(?:D\.?O\.?B\.?|Date of birth|Birth date)\s*[:#]?\s*({_DATE_TOKEN})\b")
+_COLLECTION = re.compile(
+    rf"(?i)\b(?:Date(?:/Time)? Collected|Collection Date|Specimen Collected|Collected)"
+    rf"\s*[:#]?\s*({_DATE_TOKEN})\b"
+)
+
+
+def check_identity(text: str) -> None:
+    """Block conflicting explicit headers before indexing, including on later pages.
+
+    Patient names may be reversed, use initials or omit a middle name.
+    Do not treat a shared family name (or even a shared DOB) as proof.
+    A generic Name field can refer to a doctor, facility or test.
+    """
+    from haven.importers.identity import PatientCheck
+
+    check = PatientCheck()
+    for m in _DOB.finditer(text):
+        check.observe(hint(birth_date=parse_when(m[1])))
+    for name in _patient_names(text, explicit_only=True):
+        check.observe(hint(name=name))
+
+
+def _separate_dates(text: str, parsed: Parsed) -> None:
+    """A packet of reports may contain several collection dates. Never project
+    the first date onto later results. Undated pages stay undated in a packet.
+    """
+    from haven.importers.base import ImportProblem
+
+    sections = text.split("\f")
+    for section in sections:
+        days = {d[:10] for m in _COLLECTION.finditer(section) if (d := parse_when(m[1]))}
+        if len(days) > 1:
+            raise ImportProblem("This page lists more than one collection date. "
+                                "Add one report per file or enter the readings by hand.")
+    if len(sections) < 2:
+        return
+    headers = {number: parse_header(s) for number, s in enumerate(sections, 1)}
+    days = {(h.collected or h.reported or "")[:10] for h in headers.values()} - {""}
+    if len(days) < 2:
+        return
+    parsed.page_headers = headers
+    parsed.header.collected = parsed.header.reported = None
+    for row in parsed.rows:
+        note = "Several dates in one file. Check this value and its date against the original page."
+        row.review_reason = " ".join(filter(None, [row.review_reason, note]))
+
+
 def parse_report(text: str) -> Parsed:
+    check_identity(text)
     h = parse_header(text)
     p = Parsed(header=h)
     p.rows = parse_rows(text)
@@ -489,18 +600,50 @@ def parse_report(text: str) -> Parsed:
         p.medications, p.diagnoses, p.allergies = parse_lists(text)
     if p.rows and h.kind is None:
         h.kind = "lab"
+    if p.rows and h.kind == "lab":
+        _separate_dates(text, p)
     return p
+
+
+def _prior_draft(row: LabRow, header: Header, current: Draft, birth_date: str | None) -> Draft | None:
+    prev = row.previous
+    if not prev or not row.unit or not header.collected or not re.search(r"\d{4}", prev.date):
+        return None
+    # Slash dates are month-first only for a recognized US lab or
+    # when they cannot mean a day-first date.
+    if "/" in prev.date and header.vendor not in ("labcorp", "quest") and int(prev.date.split("/")[1]) <= 12:
+        return None
+    day = plausible(parse_when(prev.date))
+    if not day or day >= header.collected[:10] or any(day < dob[:10] for dob in (header.birth_date, birth_date) if dob):
+        return None
+    # Never copy today's flag or interval into the previous column.
+    prior = _row_from_cells([row.name, prev.value, row.unit], row.raw)
+    if not prior or prior.review_reason or not prior.unit:
+        return None
+    return Draft(
+        kind="lab", title=current.title, occurred_at=day, value_num=prior.value_num,
+        value_text=prior.value_text, unit=prior.unit, flag=prior.flag, code=current.code,
+        code_system=current.code_system, provider=current.provider, confidence=min(current.confidence, 0.8),
+        key=fact_key("lab", current.code, current.title, day,
+                     prior.value_num if prior.value_num is not None else prior.value_text, prior.unit),
+        detail={"panel": row.panel, "page": row.page, "source_page": row.page, "column": "previous",
+                "printed_name": row.name, "printed_result": prev.value, "printed_date": prev.date,
+                "read_from": "previous result column", "evidence": clean_text(row.raw),
+                "review_reason": "Earlier result. Check the value, unit and date in the previous column. "
+                                 "The current range does not apply to this entry."},
+        held=True,
+    )
 
 
 def drafts_from(parsed: Parsed, *, confidence: float, sex: str | None = None,
                 birth_date: str | None = None, ocr: bool = False) -> list[Draft]:
     """Lab rows, medicines, diagnoses and allergies as drafts dated by the report."""
-    h = parsed.header
-    when = h.collected or h.reported
     out: list[Draft] = []
     from haven.importers.common import implausible
 
     for r in parsed.rows:
+        h = parsed.page_headers.get(r.page or 1, parsed.header)
+        when = h.collected or h.reported
         title = short_title(r.name, None)
         if r.ref_text and re.search(r"(?i)\b(male|female|child|adult|men|women|boys?|girls?)\b|"
                                     r"\d\s*(?:-|–|to)\s*\d+\s*(?:y|yr|yrs|years?|mo|months?)\b", r.ref_text):
@@ -527,14 +670,26 @@ def drafts_from(parsed: Parsed, *, confidence: float, sex: str | None = None,
             unit=r.unit, ref_low=r.low, ref_high=r.high, ref_text=r.ref_text, flag=flag,
             code_system="LOINC" if code else None, code=code, confidence=row_conf,
             provider={"quest": "Quest Diagnostics", "labcorp": "Labcorp"}.get(h.vendor or ""),
-            detail={"panel": r.panel, "page": r.page, "printed_name": r.name if r.name != title else None,
+            detail={"panel": r.panel, "page": r.page, "source_page": r.page,
+                    "printed_name": r.name if r.name != title else None,
+                    **({"review_reason": r.review_reason} if r.review_reason else {}),
                     "read_from": "photo or scan" if ocr else "report layout", "checked": checked,
                     "ocr": True if ocr else None, "evidence": clean_text(r.raw) or None},
             key=fact_key("lab", code, title, when, r.value_num if r.value_num is not None else r.value_text, r.unit),
-            held=ocr,  # read off a picture: waits for the person's look before it counts
+            held=ocr or bool(r.review_reason),
         ))
+        if not ocr and (prior := _prior_draft(r, h, out[-1], birth_date)):
+            out[-1].detail["column"] = "current"
+            out.append(prior)
+    # Keep this entire table together during review. In particular an
+    # older value cannot appear in a chart before the source was checked.
+    if any((d.detail or {}).get("column") == "previous" for d in out):
+        for d in out:
+            d.held = True
     from haven.importers.common import split_strength, tidy_med_name
 
+    h = parsed.header
+    when = h.collected or h.reported
     for m in parsed.medications:
         stopped = bool(STOPPED.search(m))
         name, strength, rest = split_strength(STOPPED.sub("", m))
@@ -579,6 +734,11 @@ def summary_line(parsed: Parsed, drafts: list[Draft] | None = None) -> str | Non
     alone; says "within the usual range" only when every result could be checked."""
     labs = [d for d in (drafts or []) if d.kind == "lab"]
     if labs:
+        previous = [d for d in labs if (d.detail or {}).get("column") == "previous"]
+        if previous:
+            labs = [d for d in labs if (d.detail or {}).get("column") != "previous"]
+            if not labs:
+                return f"{len(previous)} earlier result{'s' if len(previous) != 1 else ''}."
         out = [d for d in labs if d.flag and d.flag != "normal"]
         n = len(labs)
         s = f"{n} result{'s' if n != 1 else ''}"
@@ -589,6 +749,8 @@ def summary_line(parsed: Parsed, drafts: list[Draft] | None = None) -> str | Non
             s += ", all within the usual range."
         else:
             s += "."
+        if previous:
+            s += f" Also includes {len(previous)} earlier result{'s' if len(previous) != 1 else ''}."
         return s
     bits = []
     if parsed.diagnoses:

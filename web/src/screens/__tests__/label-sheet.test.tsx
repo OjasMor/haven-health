@@ -6,7 +6,6 @@ import { LabelSheet } from "../Medicines";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  document.body.innerHTML = "";
 });
 
 const URL_ = "https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=amoxicillin";

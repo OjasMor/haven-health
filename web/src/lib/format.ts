@@ -1,7 +1,7 @@
 // Dates, ages, values and plural words, in plain English. Dates from the server are
 // YYYY-MM-DD or ISO 8601 UTC; a bare date is treated as a calendar day (no time zone shift).
 
-import type { Flag, HealthRecord, LabSeries, RecordKind, Units } from "../api/types";
+import type { Flag, HealthRecord, LabPoint, LabSeries, RecordKind, Units } from "../api/types";
 import { unitLabel, withUnit } from "./labels";
 
 // ---------------------------------------------------------------- display units
@@ -58,13 +58,17 @@ function convertSeries(s: LabSeries): LabSeries {
   const c = s.unit ? BODY[s.unit] : undefined;
   if (!c || c.system === displayUnits) return s;
   const f = (v: number | null | undefined) => (v == null ? v : Math.round(c.f(v) * 100) / 100);
+  const convert = (p: LabPoint): LabPoint => ({
+    ...p, value: f(p.value) ?? null, value2: f(p.value2) ?? null,
+    ref_low: f(p.ref_low), ref_high: f(p.ref_high),
+  });
   return {
     ...s,
     unit: c.to,
     ref_low: f(s.ref_low) ?? null,
     ref_high: f(s.ref_high) ?? null,
-    latest: { ...s.latest, value: f(s.latest.value) ?? null, value2: f(s.latest.value2) ?? null },
-    points: s.points.map((p) => ({ ...p, value: f(p.value) ?? null, value2: f(p.value2) ?? null })),
+    latest: convert(s.latest),
+    points: s.points.map(convert),
   };
 }
 
@@ -213,11 +217,9 @@ const TEMPERATURE = /^(°F|°C|Cel|\[degF\]|degF|degC|F|C)$/i;
  *  ("104.2 °F"), since a few tenths matter there. */
 export function formatValue(v: number | null | undefined, unit?: string | null): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "";
-  const abs = Math.abs(v);
-  // Under 10, up to 3 places: the server keeps the report's printed decimals (specific
-  // gravity 1.025), and values converted here are rounded first (toDisplay).
-  const digits = unit && TEMPERATURE.test(unit.trim()) ? 1 : abs >= 100 ? 0 : abs >= 10 ? 1 : 3;
-  return v.toLocaleString("en-US", { maximumFractionDigits: digits });
+  // Converted values are already rounded. Do not flatten a tiny result to 0.
+  if (unit && TEMPERATURE.test(unit.trim())) return v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  return v.toLocaleString("en-US", { maximumSignificantDigits: 15 });
 }
 
 /** The value of a record as text: "131 mg/dL", "Positive", "10 mg". */

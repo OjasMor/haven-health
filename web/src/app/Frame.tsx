@@ -3,12 +3,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../components/Icon";
+import { SampleNotice } from "../screens/Sample";
 import { SidePanel } from "../components/Panel";
 import { QUICK_KINDS, QuickAddSheet } from "../components/QuickAdd";
 import { api } from "../api/client";
 import { clearNotNow, extraName, extrasToOffer, readNotNow, saveNotNow, sizeWords } from "../lib/extras";
 import { navigate, parseHash } from "../lib/router";
 import { footerLine, useApp } from "./state";
+import { keepProfilesOpen, lockProtectedProfiles, useProfileSession } from "../lib/profileSession";
 
 export const SECTIONS: { path: string; label: string; icon: IconName }[] = [
   { path: "today", label: "Today", icon: "today" },
@@ -85,12 +87,12 @@ function DownloadMini() {
   const pct = Math.round(download.progress * 100);
   const words =
     download.state === "downloading"
-      ? `Getting Haven ready, ${pct}%`
+      ? `Downloading models, ${pct}%`
       : download.state === "paused"
         ? `Paused at ${pct}%`
         : download.state === "error"
           ? "Download needs attention"
-          : "Finish getting Haven ready";
+          : "Set up Ask Haven";
   return (
     <a className="sidebar-download" href="#/settings/advanced" title="See the download in Settings">
       <span className="sidebar-download-text">{words}</span>
@@ -144,7 +146,7 @@ function ExtrasCard() {
   };
   return (
     <section className="sidebar-extras" aria-label="Optional extras">
-      <p className="sidebar-extras-title">Finish getting Haven ready</p>
+      <p className="sidebar-extras-title">Optional models</p>
       {list.map((m) => (
         <p key={m.id} className="sidebar-extras-line">
           {extraName(m)}, {sizeWords(m.size_gb)}. Optional.
@@ -235,12 +237,38 @@ function AddMenu({ on }: { on: boolean }) {
 }
 
 export function Frame({ section, children }: { section: string; children: ReactNode }) {
-  const { toasts, dismissToast, settings } = useApp();
+  const { toast, toasts, dismissToast, settings, members, status } = useApp();
+  const session = useProfileSession(members.some(m => m.locked && m.unlocked), settings?.profile_lock_minutes ?? 5);
+  useEffect(() => {
+    const command = (e: Event) => {
+      if ((e as CustomEvent).detail?.command !== "lock-profiles") return;
+      e.preventDefault();
+      if (session !== "closed") lockProtectedProfiles();
+      else toast("No protected profiles are open");
+    };
+    window.addEventListener("haven:command", command);
+    return () => window.removeEventListener("haven:command", command);
+  }, [session, toast]);
   useShortcuts(section);
-  // Nothing downloads on its own (L9): extras are offered by ExtrasCard and in Settings.
+  const links = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!links.current || links.current.scrollWidth <= links.current.clientWidth) return;
+    links.current.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [section]);
+  if (session === "retry") {
+    return <main className="profile-retry" role="alert">
+      <h1>Couldn’t confirm the lock</h1>
+      <p>Haven has hidden your records. Try again or quit Haven to close the vault.</p>
+      <button type="button" className="sidebar-add" onClick={lockProtectedProfiles}>Try locking again</button>
+    </main>;
+  }
 
   return (
-    <div className="frame">
+    <div className="frame" onDropCapture={status.sample ? e => {
+      if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); e.stopPropagation(); }
+    } : undefined} onDragOverCapture={status.sample ? e => {
+      if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "none"; }
+    } : undefined}>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>
         Skip to content
       </a>
@@ -249,8 +277,12 @@ export function Frame({ section, children }: { section: string; children: ReactN
         <a className="wordmark" href="#/today" aria-label="Haven, Today">
           haven<span className="wordmark-dot">.</span>
         </a>
-        <nav className="nav" aria-label="Sections">
-          {SECTIONS.map((s, i) => (
+        <nav ref={links} className="nav" aria-label="Sections">
+          {status.sample && <a className={`nav-item${section === "sample" ? " on" : ""}`} href="#/sample"
+            aria-current={section === "sample" ? "page" : undefined}>
+            <Icon name="leaf" size={18} /><span>Tour</span>
+          </a>}
+          {SECTIONS.map((s, i) => status.sample && !status.ready && s.path === "ask" ? null : (
             <a
               key={s.path}
               href={`#/${s.path}`}
@@ -264,26 +296,38 @@ export function Frame({ section, children }: { section: string; children: ReactN
           ))}
         </nav>
         <div className="sidebar-spacer" />
+        {!status.sample && <>
         <DownloadMini />
         <ExtrasCard />
         <AddMenu on={section === "add"} />
-        <a href="#/settings" className={`nav-item${section === "settings" ? " on" : ""}`} aria-current={section === "settings" ? "page" : undefined}>
+        <a href="#/settings" aria-label="Settings" className={`nav-item${section === "settings" ? " on" : ""}`} aria-current={section === "settings" ? "page" : undefined}>
           <Icon name="settings" size={18} />
           <span>Settings</span>
         </a>
-        <a href="#/settings/privacy" className="privacy-badge" title="Everything stays on this Mac. See how in Settings.">
-          <Icon name="lock" size={13} strokeWidth={1.8} />
-          Private · On device
-        </a>
+        </>}
+        {session !== "closed" ? (
+          <button type="button" className="profile-close" aria-label="Lock protected profiles" title="Lock protected profiles" onClick={lockProtectedProfiles}>
+            <Icon name="lock" size={17} /><span>Lock protected profiles</span>
+          </button>
+        ) : status.sample ? null : (
+        <a href="#/settings/privacy" className="privacy-badge" title="Records and answers are processed here. See privacy settings.">
+          <Icon name={status.vault.encrypted ? "lock" : "info"} size={13} strokeWidth={1.8} />
+          {!status.vault.encrypted ? "Unencrypted vault" : status.vault.key_store === "file" ? "Local key file" : "Private · On device"}
+        </a>)}
       </aside>
       <main className="main" id="main" tabIndex={-1}>
         <div className="main-top" aria-hidden="true" />
+        {status.sample && <SampleNotice />}
         {children}
         <footer className="disclaimer">{footerLine(settings?.emergency_number)}</footer>
       </main>
       <SidePanel />
       <QuickAddSheet />
       <div className="toasts" aria-live="polite">
+        {session === "expiring" && <div className="toast">
+          <span>Protected profiles will lock soon. Save any edits.</span>
+          <button type="button" onClick={keepProfilesOpen}>Keep open</button>
+        </div>}
         {toasts.map((t) => (
           <div key={t.id} className="toast">
             <span>{t.text}</span>

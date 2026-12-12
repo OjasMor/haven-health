@@ -29,7 +29,7 @@ CASES = [
     (GEN / "text" / "clinic_letter.docx", "text", "done", {"labs": 2, "documents": 1}),
     (GEN / "ccda" / "mychart_style_xdm.zip", "ccda", "done", {"medications": 1, "labs": 1, "documents": 3}),
     (GEN / "pdf" / "quest_like_lab_report.pdf", "pdf", "done", {"labs": 22, "documents": 1}),
-    (GEN / "pdf" / "labcorp_like_lab_report.pdf", "pdf", "done", {"labs": 19}),
+    (GEN / "pdf" / "labcorp_like_lab_report.pdf", "pdf", "needs_review", {"labs": 25}),
     (GEN / "pdf" / "discharge_summary.pdf", "pdf", "done", {"medications": 4, "conditions": 3, "allergies": 1}),
     (GEN / "images" / "chest_xray.png", "image", "done", {"images": 1}),
     (GEN / "images" / "skin_photo.jpg", "image", "done", {"images": 1}),

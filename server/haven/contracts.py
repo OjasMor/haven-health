@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from ulid import ULID
 
 
@@ -48,7 +48,7 @@ Flag = Literal["low", "high", "critical_low", "critical_high", "normal", "abnorm
 ModelRole = Literal["doctor", "clerk", "specialist"]
 ModelState = Literal["missing", "downloading", "ready", "loading", "loaded", "error"]
 Care = Literal["now", "today", "this_week", "routine", "self_care"]
-AnswerKind = Literal["symptom", "result", "general"]
+AnswerKind = Literal["symptom", "result", "general", "medicine_check"]
 Appearance = Literal["system", "light", "dark"]
 Units = Literal["us", "metric"]
 ImportNeeds = Literal["member", "password", "review"]
@@ -93,6 +93,7 @@ class ErrorBody(_Model):
 
 class VaultInfo(_Model):
     encrypted: bool  # SQLCipher in use
+    key_store: str | None = None  # keychain, file or temporary
     filevault: bool | None  # None = could not tell
     path: str | None = None
 
@@ -127,6 +128,7 @@ class Status(_Model):
     version: str
     consent_accepted: bool
     onboarding_done: bool
+    sample: bool = False  # true only in a dedicated, temporary tour process
     vault: VaultInfo
     ready: bool  # Haven can answer: a main model is downloaded (details: GET /api/models)
     memory_gb: float
@@ -153,6 +155,7 @@ class Settings(_Model):
     appearance: Appearance = "system"
     second_look: bool = True
     keep_loaded_minutes: int = Field(default=30, ge=0, le=24 * 60)
+    profile_lock_minutes: int = Field(default=5, ge=1, le=30, strict=True)
     doctor_model: str | None = None  # catalogue id; None = automatic by memory tier
     units: Units = "us"  # how values are shown; stored values keep their original unit
     # L11: use the separate document reader (clerk) for imports when it is installed;
@@ -166,6 +169,7 @@ class SettingsPatch(_Patch):
     appearance: Appearance | None = None
     second_look: bool | None = None
     keep_loaded_minutes: int | None = Field(default=None, ge=0, le=24 * 60)
+    profile_lock_minutes: int | None = Field(default=None, ge=1, le=30, strict=True)
     doctor_model: str | None = None  # send null to go back to automatic
     units: Units | None = None
     use_document_reader: bool | None = None
@@ -239,6 +243,14 @@ class Member(_Model):
     # records (HTTP 423, code "locked") and whole-family answers leave them out.
     locked: bool = False
     unlocked: bool = False
+
+    def for_display(self) -> Member:
+        """While locked, return just what the profile picker and unlock card need."""
+        if not self.locked or self.unlocked:
+            return self
+        return Member(id=self.id, name=self.name, color=self.color,
+                      created_at=self.created_at, updated_at=self.updated_at, archived_at=self.archived_at,
+                      locked=True)
 
 
 class MemberCreate(_Model):
@@ -449,8 +461,79 @@ class RecordPage(_Model):
     next_cursor: str | None = None
 
 
+class LabEntry(_Model):
+    """A hand-entered panel or a table copied by the person. No raw paste is stored."""
+
+    table: str = Field(min_length=1, max_length=65_536)
+    date: str | None = Field(None, max_length=10)
+    provider: str | None = Field(None, max_length=150)
+    keep: list[StrictInt] | None = Field(None, min_length=1, max_length=100)
+
+
+class EnteredLab(_Model):
+    title: str
+    display_name: str
+    date: str | None
+    value: str
+    unit: str | None
+    reference: str | None
+    provider: str | None
+    loinc: str | None
+    flag: Flag | None
+    note: str | None
+    duplicate: bool
+
+
+class LabReportRequest(_Model):
+    record_ids: list[str] = Field(min_length=1, max_length=8)
+    include_name: bool = Field(False, strict=True)
+    include_provider: bool = Field(False, strict=True)
+
+
+ResultRevision = Literal["corrected", "amended", "unknown"]
+
+
+def result_revision(detail: dict[str, Any]) -> ResultRevision | None:
+    """Only known status codes may flow from a source record into a report."""
+    value = detail.get("fhir_status")
+    return value if value in ("corrected", "amended", "unknown") else None
+
+
+class ReportReading(_Model):
+    """Only fields eligible to leave the app in a selective report."""
+
+    title: str
+    date: str | None
+    value: str
+    unit: str | None
+    reference: str | None
+    flag: Flag | None
+    provider: str | None
+    loinc: str | None
+    revision: ResultRevision | None = None
+
+
+class LabReport(_Model):
+    name: str | None
+    readings: list[ReportReading]
+    csv: str
+    fhir: str  # Download unchanged to preserve number formatting.
+
+
 class LabPoint(_Model):
-    date: str  # YYYY-MM-DD
+    date: str  # YYYY-MM-DD, empty for undated tests (never the upload date)
+    # A reference interval belongs to a reading, not an entire history. Numeric
+    # bounds are in the series unit. Words and original units stay as printed.
+    ref_low: float | None = None
+    ref_high: float | None = None
+    ref_text: str | None = None
+    range_source: Literal["record", "guide"] | None = None
+    original_unit: str | None = None
+    original_value: float | None = None
+    provider: str | None = None
+    source: Source | None = None
+    test_code: str | None = None
+    revision: ResultRevision | None = None
     value: float | None
     value2: float | None = None  # second value of a pair: diastolic for blood pressure
     flag: Flag | None = None
@@ -464,7 +547,29 @@ class LabPoint(_Model):
     text: str | None = None
 
 
+class LabGuide(_Model):
+    reference_id: str
+    title: str
+    insight: str
+    question: str
+    related: list[str]
+
+
+class LabTopic(_Model):
+    """A general test description. No patient data or assumed reference intervals."""
+
+    key: str
+    title: str
+    what: str
+    codes: list[str]
+    aliases: list[str]
+    guide: LabGuide | None = None
+
+
 class LabSeries(_Model):
+    guide: LabGuide | None = None
+    what: str | None = None  # offline explanation from the lab catalogue
+    search_terms: list[str] = Field(default_factory=list)
     key: str  # code when known, else normalised title; stable, URL-safe
     title: str  # the display name (haven.knowledge.labs.display)
     code: str | None = None
@@ -511,6 +616,7 @@ class BriefStatus(_Model):
 
 class VisitCreate(_Model):
     member_id: str
+    questions: list[str] = Field(default_factory=list)
     title: str = Field(min_length=1)
     clinician: str | None = None
     visit_date: str | None = None
@@ -518,6 +624,7 @@ class VisitCreate(_Model):
 
 
 class VisitPatch(_Patch):
+    add_questions: list[str] | None = None  # atomic, idempotent append
     title: str | None = Field(default=None, min_length=1)
     clinician: str | None = None
     visit_date: str | None = None
@@ -544,7 +651,7 @@ class Overview(_Model):
 # ---------------------------------------------------------------- profile passcode (L5)
 # A soft lock that keeps casual eyes out; it is not separate encryption (say so plainly).
 #   PUT    /api/members/{id}/lock              LockSet       -> LockStatus  (set or change)
-#   POST   /api/members/{id}/unlock            UnlockRequest -> LockStatus  (this launch only)
+#   POST   /api/members/{id}/unlock            UnlockRequest -> LockStatus  (expires on inactivity)
 #   DELETE /api/members/{id}/lock              LockRemove    -> LockStatus  (passcode or nonce)
 #   POST   /api/members/{id}/lock/reset-nonce  (no body)     -> ResetNonce  (shell only:
 #          header X-Haven-Shell; the shell calls it after Touch ID / Mac password succeeds)
@@ -570,6 +677,17 @@ class LockRemove(_Model):
 class ResetNonce(_Model):
     nonce: str  # one-time; valid for this member only
     expires_at: str  # short-lived (the vault decides; a few minutes)
+
+
+class ProfileSessionStatus(_Model):
+    """No identifiers or profile counts. A close invalidates every cached view."""
+
+    generation: int
+    remaining_ms: int
+
+
+class ProfileSessionRequest(_Model):
+    action: Literal["activity", "lock"]
 
 
 class LockStatus(_Model):
@@ -745,6 +863,9 @@ class ImportCreate(_Model):
 
 
 class ImportUpdate(_Patch):
+    # Internal only. Refuse a mixed-patient input before indexing it and
+    # detach the staged file from its failed job in the same transaction.
+    discard_file: bool = False
     status: ImportStatus | None = None
     progress: float | None = Field(default=None, ge=0, le=1)
     message: str | None = None
@@ -822,6 +943,9 @@ class Emergency(_Model):
 class SecondLook(_Model):
     verdict: Literal["ok", "recheck"]
     note: str | None = None
+    # Only set when the local review returned a readable verdict. Older
+    # messages cannot tell us whether the model ran.
+    reviewer: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Conversation(_Model):
@@ -843,6 +967,11 @@ class Message(_Model):
     role: Literal["user", "assistant"]
     content: str  # markdown, answer-card fence already stripped
     attachments: list[str] = Field(default_factory=list)  # file ids
+    # Private vault metadata, never part of the HTTP reply. None means pre-v9.
+    scope_member_ids: list[str] | None = Field(None, exclude=True)
+    # Offer a visit only for a single unambiguous person, never assume the
+    # currently selected profile is who an earlier reply was about.
+    answered_for: str | None = None
     emergency: Emergency | None = None
     summary: AnswerCard | None = None
     sources: list[SourceRef] = Field(default_factory=list)
@@ -866,6 +995,9 @@ class MessageIn(_Model):
     sources: list[SourceRef] = Field(default_factory=list)
     second_look: SecondLook | None = None
     model: str | None = None
+    # Internal only. A question or answer may use a different person than the
+    # conversation's owner, or several family members.
+    scope_member_ids: list[str] | None = None
     # Optional: the vault also attaches the ids the API received with the question to the
     # next user message of that conversation (Vault.stage_message_imports).
     import_ids: list[str] = Field(default_factory=list)
@@ -882,6 +1014,8 @@ class MessageCreate(_Model):
     content: str = Field(min_length=1)
     attachments: list[str] = Field(default_factory=list)
     member_id: str | None = None
+    # Exact readings picked in Health, scoped to this conversation's owner.
+    lab_ids: list[str] = Field(default_factory=list, max_length=8)
     # Imports started with this question; stored on the user message. Unknown or locked
     # ids are dropped quietly rather than failing the question.
     import_ids: list[str] = Field(default_factory=list)
@@ -921,6 +1055,7 @@ class TokenEvent(_Model):
 
 class DoneEvent(_Model):
     message_id: str | None = None  # None for streams that save no message (brief, explain)
+    model: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ErrorEvent(_Model):
@@ -946,7 +1081,7 @@ class SSEEvent(BaseModel):
 
     @classmethod
     def context(cls, member: Member | None, sources: list[SourceRef]) -> SSEEvent:
-        return cls(event="context", data=ContextEvent(member=member, sources=sources))
+        return cls(event="context", data=ContextEvent(member=member.for_display() if member else None, sources=sources))
 
     @classmethod
     def status(cls, text: str) -> SSEEvent:
@@ -965,8 +1100,8 @@ class SSEEvent(BaseModel):
         return cls(event="second_look", data=look)
 
     @classmethod
-    def done(cls, message_id: str | None = None) -> SSEEvent:
-        return cls(event="done", data=DoneEvent(message_id=message_id))
+    def done(cls, message_id: str | None = None, *, model: str | None = None) -> SSEEvent:
+        return cls(event="done", data=DoneEvent(message_id=message_id, model=model))
 
     @classmethod
     def error(cls, message: str, code: str | None = None) -> SSEEvent:
@@ -1013,8 +1148,9 @@ class Vault(Protocol):
     def delete_member(self, member_id: str, *, purge: bool = False) -> None:
         """Archive (default: records kept, hidden from lists) or purge member + their data."""
         ...
+    def profile_session(self, action: str = "check") -> ProfileSessionStatus: ...
     def is_locked(self, member_id: str) -> bool:
-        """True while the member has a passcode and was not unlocked in this launch (L5).
+        """True while a passcode-protected profile is closed.
         Callers leave such members out of whole-family answers and suggestions."""
         ...
     def check_access(self, member_id: str) -> None:
@@ -1037,6 +1173,8 @@ class Vault(Protocol):
         mime: str | None = None,
         kind: FileKind | None = None,  # sniffed from name/mime/bytes when None
     ) -> FileRef: ...
+    def check_file_access(self, file_id: str) -> None: ...
+
     def get_file(self, file_id: str) -> FileRef: ...
     def file_path(self, file_id: str) -> Path:
         """A readable path to the original (read-only). When files are encrypted at rest
@@ -1105,8 +1243,20 @@ class Vault(Protocol):
     def overview(self, member_id: str) -> Overview: ...
 
     # -- imports (rows only; events are published by the ImportQueue)
+    def manual_labs(self, member_id: str, readings: Sequence[RecordIn], *, confirm: bool) -> list[bool]:
+        """True for each existing or repeated result. Only confirmed new results are written."""
+        ...
+
+    def import_iphone(self, member_id: str, readings: Sequence[RecordIn]) -> Import:
+        """Save the explicitly confirmed snapshot in one transaction, checking access again."""
+        ...
+
     def create_import(self, data: ImportCreate) -> Import: ...
     def get_import(self, import_id: str) -> Import: ...
+    def get_import_checked(self, import_id: str) -> Import: ...
+    def visible_imports(
+        self, *, limit: int = 50, statuses: Sequence[ImportStatus] | None = None
+    ) -> list[Import]: ...
     def list_imports(
         self, *, limit: int = 50, statuses: Sequence[ImportStatus] | None = None
     ) -> list[Import]: ...
@@ -1117,6 +1267,10 @@ class Vault(Protocol):
 
     # -- conversations (the brain writes messages; the API lists and deletes)
     def create_conversation(self, data: ConversationCreate) -> Conversation: ...
+    def check_conversation_access(self, conversation_id: str) -> None: ...
+
+    def include_message_members(self, message_id: str, member_ids: Sequence[str]) -> None: ...
+
     def get_conversation(self, conversation_id: str) -> ConversationDetail: ...
     def list_conversations(self, *, member_id: str | None = None) -> list[Conversation]: ...
     def update_conversation(
@@ -1205,6 +1359,7 @@ class StreamChunk(_Model):
     tool_call: ToolCall | None = None  # complete call, emitted once its arguments are whole
     finish_reason: str | None = None  # on "done"
     usage: Usage | None = None  # on "done", when known
+    model: str | None = None  # actual process used, even if the preference changed mid-answer
 
 
 ImageInput = bytes | Path  # PNG or JPEG bytes, or a path to one
@@ -1463,6 +1618,9 @@ class Brain(Protocol):
     the draft answer. No model swap; the clerk is never involved.
     """
 
+    def screen_before_wait(self, content: str, member_id: str | None = None, *,
+                           keep_member: bool = False) -> Emergency | None: ...
+
     def answer(
         self,
         conversation_id: str,
@@ -1471,6 +1629,7 @@ class Brain(Protocol):
         member_id: str | None = None,
         *,
         keep_member: bool = False,  # don't switch to a member named in the question
+        lab_ids: Sequence[str] = (),
     ) -> AsyncIterator[SSEEvent]: ...
 
     def explain(self, record_id: str) -> AsyncIterator[SSEEvent]: ...

@@ -7,38 +7,31 @@
 :root {
   color-scheme: light dark;
 
-  /* colour (design §2 table) */
-  --ivory: light-dark(#f8f6f0, #1a1c1a); /* window */
-  --surface: light-dark(#ffffff, #232623); /* cards */
-  --oat: light-dark(#eae3d5, #2a2c27); /* sunk fill, sidebar */
-  --line: light-dark(#e4ddce, #353832);
-  --ink: light-dark(#292d2a, #efebe2);
-  --ink-soft: light-dark(#646a64, #a7aba3);
-  --forest: light-dark(#30483d, #a9c7b6); /* primary action, brand */
-  --sage: light-dark(#dce5d8, #2d3a32); /* calm fill, selection */
-  --clay: light-dark(#d9ab94, #c99a84); /* warm accent */
-  --in-range: light-dark(#4f7f66, #8dbfa3);
-  --discuss: light-dark(#b9783f, #dda773); /* out of range: "something to discuss" */
-  --urgent: light-dark(#b4472f, #e58a73); /* emergencies only */
-
-  /* derived (not in the design table; keep in step with it) */
-  --on-forest: light-dark(#ffffff, #1a1c1a); /* text on --forest */
-  /* Text versions of the status colours: the table's values are for marks (dots, bars,
-     borders). As 13-15 px text on ivory or white they fall under WCAG AA in light mode
-     (--discuss 3.3:1), so text uses these (>= 5.3:1 on ivory, checked by script). */
-  --discuss-ink: light-dark(#8f5a2a, #dda773);
-  --in-range-ink: light-dark(#3e6a53, #8dbfa3);
-  --urgent-ink: light-dark(#9a3a25, #e58a73);
-  --on-urgent: light-dark(#ffffff, #1a1c1a); /* text on --urgent-ink: 7.0:1 light, 6.5:1 dark */
-  --ink-quiet: light-dark(#575d57, #a7aba3); /* soft text on --oat (>= 4.6:1) */
-  /* tints */
-  --discuss-wash: light-dark(#f6ece1, #3a3127);
-  --urgent-wash: light-dark(#f8e9e4, #3d2722);
-  --forest-hover: light-dark(#263a31, #bcd6c7);
-  --scrim: light-dark(rgb(41 45 42 / 0.28), rgb(0 0 0 / 0.5));
-  /* second chart series (diastolic): clay, deepened until it clears 3:1 on the card and
-     separates from --forest for colour-blind readers (dataviz validator, both modes) */
-  --chart-2: light-dark(#b57a5c, #d97b52);
+  /* Tide greens signal actions, amber marks a result for discussion.
+     Colour always has a text equivalent. */
+  --ivory: light-dark(#fbfcfa, #121d20);
+  --surface: light-dark(#ffffff, #1b292d);
+  --oat: light-dark(#eff5f3, #172427);
+  --line: light-dark(#d8e3e0, #36494d);
+  --ink: light-dark(#152e31, #eef6f4);
+  --ink-soft: light-dark(#53686a, #aabbba);
+  --ink-quiet: light-dark(#435f61, #b4c6c4);
+  --forest: light-dark(#006b64, #81dbca);
+  --on-forest: light-dark(#ffffff, #10282a);
+  --forest-hover: light-dark(#004f4c, #a1eddf);
+  --sage: light-dark(#dff3eb, #21403d);
+  --clay: light-dark(#dc8956, #ffb986);
+  --in-range: light-dark(#248069, #73c8ae);
+  --in-range-ink: light-dark(#116652, #92d9c2);
+  --discuss: light-dark(#b16c23, #eab075);
+  --discuss-ink: light-dark(#914e10, #f0b879);
+  --discuss-wash: light-dark(#fff1dc, #413126);
+  --urgent: light-dark(#b44032, #ec8b77);
+  --urgent-ink: light-dark(#a0352a, #ffa792);
+  --on-urgent: light-dark(#ffffff, #231c19);
+  --urgent-wash: light-dark(#fce8e4, #432824);
+  --scrim: light-dark(rgb(15 43 44 / 0.28), rgb(0 0 0 / 0.5));
+  --chart-2: light-dark(#a6532d, #f79869);
 
   /* family avatars: sage, clay, oat and forest tints (names match config.AVATAR_COLORS);
      initials are drawn in --ink on all of them */

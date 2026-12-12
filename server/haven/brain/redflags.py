@@ -115,6 +115,7 @@ _TYPOS: list[tuple[str, str]] = [
     (r"\bur\b", "your"),
     (r"\bpls\b|\bplz\b", "please"),
     (r"\bthru\b", "through"),
+    (r"\bstu(?:k|ckk)\b", "stuck"),
     (r"\bto many\b", "too many"),
     (r"\balot\b", "a lot"),
     (r"\bbreath(?=\s|$|[.,!?])(?!\s+(?:of|is|was|smells))", "breathe"),
@@ -206,7 +207,7 @@ _PAST = re.compile(
 )
 _NOW = re.compile(
     r"\b(?:right now|just now|just|currently|today|tonight|this (?:morning|afternoon|evening)|"
-    r"again|minutes? ago|an hour ago|hours? ago|is having|are having|keeps?|"
+    r"again|minutes? ago|an hour ago|hours? ago|is having|are having|(?<!couldn't )keeps?|"
     r"happening|starting|suddenly|all of a sudden|ongoing|lately|these days|first (?:time|one|ever)|"
     r"ever since|since (?:yesterday|this|last night|tonight|(?:\d+|a few|an?|two|three) (?:hours?|minutes?|mins?|days?))|"
     r"still (?:\w+ing|wants?|feels?|have|has|thinking)|"
@@ -245,6 +246,30 @@ def _present(pattern: re.Pattern, text: str) -> bool:
             if not _negated(clause, m.start(), words=2):
                 return True
     return False
+
+
+_HAIR = re.compile(r"\b(?:hair|beard|mou?stache|eyebrows?) (?:is |are |has |have |started )?$")
+_LEAFLET = re.compile(r"\b(?:leaflet|insert|label|medicine guide)\b[^.!?]{0,75}\b(?:may|can|could) cause ")
+_BEFORE_FIRST_DOSE = re.compile(r"\bbefore i (?:start|take|try|begin)\b|\bi haven't (?:started|taken|tried)\b")
+_PERSONAL_REPORT = re.compile(
+    r"\b(?:i am|i'm|i've|i|we|he|she|they|he's|she's|they're|already|feel\w*|"
+    r"experience\w*|suffering|having|happening|since|now|today|tonight)\b"
+)
+
+
+def _quoted_warning(clause: str, start: int, text: str) -> bool:
+    """A safety label and an explicit pre-use question, with no symptom report.
+
+    Never exempt a whole message. The local classifier still reads the
+    original, unmodified question.
+    """
+    if not clause.startswith("suicidal thoughts", start):
+        return False
+    if not _LEAFLET.search(clause[:start]) or not _BEFORE_FIRST_DOSE.search(text):
+        return False
+    rest = _BEFORE_FIRST_DOSE.sub("", text)
+    rest = re.sub(r"\b(?:should i|i'm checking|i want to check)\b", "", rest)
+    return not _PERSONAL_REPORT.search(rest)
 
 
 def _framed(clause: str, start: int, prefix: str) -> bool:
@@ -383,9 +408,9 @@ def _r(id: str, level: str, headline: str, steps: list[str], patterns: list[str]
 
 
 # Shared pieces of patterns.
-_CHEST = r"(?:chest|heart)"
+_CHEST = r"(?:chest|heart|breast ?bone|sternum)"
 _PAIN = r"(?:pain|pains|hurts?|hurting|ache|aching|pressure|tight|tightness|squeez\w*|crush\w*|heavy|heaviness|burning)"
-_CHEST_PAIN = rf"(?:{_CHEST}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?{_PAIN}|{_PAIN}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?(?:in|on|across)\s+(?:my|his|her|the|their)?\s*chest|elephant (?:[\w']+ ){{0,2}}on (?:my|his|her|their) chest)"
+_CHEST_PAIN = rf"(?:{_CHEST}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?{_PAIN}|{_PAIN}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?(?:in|on|across|behind|over)\s+(?:my|his|her|the|their)?\s*{_CHEST}|elephant (?:[\w']+ ){{0,2}}on (?:my|his|her|their) chest)"
 _CHEST_EXTRA = (
     r"breath|breathe|breathing|winded|sweat|sweating|clammy|arm|jaw|shoulder|back|neck|"
     r"nause|vomit|dizzy|lightheaded|light-headed|faint|pale|grey|gray|crush|elephant|"
@@ -393,8 +418,69 @@ _CHEST_EXTRA = (
 )
 _BABY = r"(?:baby|babies|infant|newborn|little one|son|daughter|child|kid|toddler|boy|girl)"
 
+# MedlinePlus, Foot, leg and ankle swelling, and NHS, Oedema (docs/sources.md).
+# Require both signs to be current. An old episode or a negative like
+# "no chest pain" alongside swollen feet should not trigger a red card.
+_LOWER_LIMB = r"(?:legs?|calf|calves|ankles?|feet|foot)"
+_SWELLING = r"(?:swell(?:ing|s)?|swollen|puffy|oedema|edema)"
+_LINK = r"(?:(?!(?:no|not|never|isn't|aren't|wasn't|weren't|without|denies)\b)[\w',]+ ){0,5}"
+_SWOLLEN_LEG = rf"\b(?:{_LOWER_LIMB} {_LINK}{_SWELLING}|{_SWELLING} {_LINK}{_LOWER_LIMB})\b"
+_LEG_RX = re.compile(_SWOLLEN_LEG)
+_FAINTED = re.compile(r"\b(?:fainted|passed out|blacked out|lost consciousness)\b")
+_FALL_SIGN = rf"\b(?:leg|foot) {_LINK}(?:shorter|turned out|turned outwards|rotated|twisted out)\b"
+_FELL = re.compile(r"\b(?:fell|fallen|slipped|tripped|went down|had a fall|on the floor|floor|ground|"
+                   rf"after a fall|after falling)\b|{_FALL_SIGN}")
+_CARDIO_RX = re.compile(
+    rf"\b(?:{_CHEST_PAIN}|short(?:ness)? of breathe?|breathless(?:ness)?|out of breathe?|"
+    r"cough(?:ing|ed)? up blood)\b"
+)
+_LEG_URGENT = re.compile(
+    rf"\b(?:(?:one|1|only one|left|right|single) (?:{_LOWER_LIMB})|"
+    r"fever|red|redness|warm to (?:the )?touch|hot to (?:the )?touch|sudden(?:ly)?|"
+    r"worsening|getting worse|severe|very painful|diabetes|diabetic)\b"
+)
+
+
+def _current(pattern: re.Pattern, text: str) -> bool:
+    for clause in clauses(text):
+        if _historical(clause, text):
+            continue
+        for match in pattern.finditer(clause):
+            if not _negated(clause, match.start()) and not _framed(clause, match.start(), ""):
+                return True
+    return False
+
+
+def swelling_followup(text: str, conditions: list[str]) -> bool:
+    """A clinician should review persistent swelling, especially with heart or kidney disease."""
+    norm = normalise(text)
+    if _question_about_topic(norm) or not _current(_LEG_RX, norm):
+        return False
+    duration = re.search(r"\b(?:days|weeks|months|a week|a month|persist\w*|keeps? coming back)\b", norm)
+    risk = re.search(r"\b(?:(?:kidney|renal|heart) (?:disease|failure)|ckd|chf)\b",
+                     " ".join(conditions), re.I)
+    return bool(duration or risk)
+
+
 RULES: tuple[Rule, ...] = (
+    _r("leg_swelling_breathing", "emergency", "Swelling with chest or breathing symptoms needs help now",
+       ["Call {call} now.", "Tell the dispatcher about the swelling and the other symptoms.",
+        "Do not drive yourself."],
+       [_SWOLLEN_LEG], check=lambda text, age: _current(_CARDIO_RX, text)),
+    _r("leg_swelling", "urgent", "This swelling needs prompt medical attention",
+       ["Contact a clinician or urgent care now. Tell them when the swelling started and which side is affected.",
+        "Call {call} for chest pain, shortness of breath or coughing up blood."],
+       [_SWOLLEN_LEG], check=lambda text, age: _current(_LEG_URGENT, text)),
     # ---- breathing and choking
+    _r("choking", "emergency", "Choking can block the airway",
+       ["Call {call} now and put the phone on speaker.",
+        "Tell the dispatcher their age and whether they can cough, speak or breathe.",
+        "Follow the dispatcher’s first aid instructions. Stay with them."],
+       [r"\b(?:is |he's |she's |baby |child )?choking (?:now|on)\b|"
+        r"\b(?:is |he's |she's |baby |child )choking\b",
+        r"\b(?:can't|cannot|unable to) (?:cough or (?:talk|speak|breathe)|make (?:a|any) sound)",
+        r"\b(?:isn't|not|can't|cannot|stopped) (?:making (?:a|any) sound|coughing|talking|speaking) "
+        rf"{_LINK}(?:grabbing|holding|clutching) (?:at )?(?:his|her|their|my) (?:neck|throat)\b"]),
     _r("breathing", "emergency", "Trouble breathing needs help now",
        ["Call {call} now.", "Sit them upright and loosen tight clothing.",
         "If they have a reliever inhaler or an epinephrine pen prescribed, use it.",
@@ -424,7 +510,7 @@ RULES: tuple[Rule, ...] = (
     _r("chest_pain", "emergency", "Chest pain like this needs help now",
        ["Call {call} now. Do not drive yourself.",
         "Sit down and rest while you wait.",
-        "The call handler may tell you to chew an aspirin; follow what they say.",
+        "Follow the emergency dispatcher’s instructions.",
         "Unlock the door and keep the phone near."],
        [_CHEST_PAIN, r"cardiac arrest"],
        also=(_CHEST_EXTRA,),
@@ -445,7 +531,8 @@ RULES: tuple[Rule, ...] = (
     _r("fast_heart", "emergency", "A racing heart with fainting needs help now",
        ["Call {call} now.", "Sit or lie down where they cannot fall.",
         "Note the time it started and any medicines taken."],
-       [r"heart (?:is |was |keeps )?(?:[\w']+ ){0,3}(?:racing|pounding|fast)|\b(?:1[5-9]\d|2\d\d) (?:bpm|on (?:my|his|her) watch|beats)|(?:pulse|heart rate|hr) (?:is |of |at |was )?(?:1[5-9]\d|2\d\d)\b|racing at (?:1[5-9]\d|2\d\d)"],
+       [r"\b(?:watch|tracker) (?:shows?|reads?|says|is at) (?:1[5-9]\d|2\d\d)\b",
+        r"heart (?:is |was |keeps )?(?:[\w']+ ){0,3}(?:racing|pounding|fast)|\b(?:1[5-9]\d|2\d\d) (?:bpm|on (?:my|his|her) watch|beats)|(?:pulse|heart rate|hr) (?:is |of |at |was )?(?:1[5-9]\d|2\d\d)\b|racing at (?:1[5-9]\d|2\d\d)"],
        also=(r"faint\w*|passed out|passing out|blacking out|blacked out|chest pain|can't breathe|short of breath|breathless|confus\w*",)),
     # ---- stroke
     _r("stroke", "emergency", "These can be signs of a stroke. Get help now",
@@ -489,11 +576,31 @@ RULES: tuple[Rule, ...] = (
         r"wheez\w* (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,6}(?:after|since) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,3}(?:sting|stung|ate|eating|peanut|nut|shellfish|bee|wasp|food)",
         r"(?:after|since) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,4}(?:sting|stung|peanut|nuts?|shellfish|bee|wasp|ate (?:a |some )?\w+)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:wheez\w*|can't breathe|throat|tongue|lips? (?:are )?swell\w*|swell\w* (?:up|lips|face|tongue))"]),
     # ---- bleeding
+    # NHS Nosebleed. Keep nasal first aid separate from an external wound.
+    _r("nosebleed", "emergency", "This nosebleed needs emergency care",
+       ["Get emergency care now. Call {call} for heavy bleeding, weakness, dizziness or trouble breathing.",
+        "Sit up and lean forward, breathing through your mouth.",
+        "Pinch the soft part of the nose just above the nostrils for 10 to 15 minutes while getting help."],
+       [r"\b(?:nose ?bleed|bloody nose|nose (?:is |has been |keeps |won't stop )?"
+        r"(?:bleeding|pouring|gushing)|bleeding (?:from|out of) (?:my|his|her|the|their) nose)\b"],
+       also=(r"\b(?:won't stop|will not stop|can't stop|keeps? bleeding|still bleeding|pouring|gushing|"
+             r"heavy|soak\w*|dizzy|weak|faint|pale|(?:1[5-9]|[2-9]\d|\d{3}) ?min\w*|(?:half )?an hour|\d+ hours?)\b",
+             r"\bnose won't stop bleeding\b"),
+       unless=(r"\b(?:it |bleeding |nose ?bleed |nose )(?:has |had )?(?:just )?stopped\b|\bstopped bleeding\b",)),
+    _r("active_injury", "emergency", "Someone is being hurt now. Get emergency help",
+       ["Call {call} now. Tell them where the person is and what is happening.",
+        "If you can do so safely, stay nearby and follow the dispatcher’s instructions."],
+       [r"\b(?:i'm|he's|she's|they're|i am|he is|she is|they are|keeps?) "
+        r"(?:still )?(?:cutting|hurting|harming) (?:myself|themselves|herself|himself) "
+        r"(?:now|right now|and (?:can't|won't) stop)\b",
+        r"\b(?:i'm|he's|she's|they're|i am|he is|she is|they are) (?:still )?cutting "
+        r"and (?:can't|won't|cannot|will not) stop\b"],
+       also=(r"\b(?:blood|bleeding|hurt\w*|harming|themselves|herself|himself|myself)\b",)),
     _r("bleeding", "emergency", "Heavy bleeding needs help now",
        ["Call {call} now.",
-        "Press hard on the wound with a clean cloth and keep pressing; do not lift to look.",
+        "For an open wound, press firmly with a clean cloth. Keep pressing without lifting to check.",
         "If blood soaks through, add more cloth on top and keep pressing.",
-        "Keep them lying down and warm."],
+        "Follow the emergency dispatcher’s instructions."],
        [r"(?:bleeding|blood|bleed|nosebleed|nose bleed)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:won't|will not|doesn't|does not|can't|isn't|not) (?:stop|stopping|slow)",
         r"(?:can't|cannot|couldn't) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ )?stop (?:the |his |her |my )?bleed\w*",
         r"(?:spurting|pouring|gushing|squirting|pumping) (?:out )?(?:blood)?|blood (?:is )?(?:spurting|pouring|gushing|squirting|everywhere)",
@@ -508,6 +615,8 @@ RULES: tuple[Rule, ...] = (
         "Keep the bottle or packet to show the responders.",
         "If they are not breathing normally, start CPR if you know how."],
        [r"(?:took|taken|take|swallowed|ate|eaten|drank|drunk|had|gulped)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,4}?(?:too many|too much|a (?:whole|full) (?:bottle|pack|box|packet)|all (?:of )?(?:the|my|his|her|their)|handful|bunch|lots of|a lot of|loads of|extra)\s*(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,3}?(?:pills|medicine|paracetamol|tylenol|acetaminophen|ibuprofen|advil|aspirin|insulin|sleeping|vitamins|gummies|iron|melatonin|opioids?|oxy\w*|xanax|benadryl|edibles?|drugs|doses?)",
+        r"\b(?:swallowed|took|taken|drank|downed|necked) (?:a |an |the )?(?:whole|entire|full) "
+        rf"(?:bottle|strip|box|pack|packet) {_LINK}(?:pills?|medicine|capsules?)\b",
         r"\boverdos\w*|\bod'?d\b|\bod on\b",
         r"(?:took|taken|swallowed|ate|had|downed)\s+(?:about |around |like |maybe |almost |nearly |over |at least )?(?:[1-9]\d+|a dozen|dozens of|twenty|fifteen|thirty) (?:[\w']+ ){0,2}(?:pills|paracetamol|tylenol|acetaminophen|ibuprofen|advil|aspirin|medicine|sleeping|benadryl|xanax|gummies|vitamins|iron)",
         r"(?:found|got into|into|opened)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,4}?(?:pills|medicine|oxycodone|oxy\w*|opioids?|methadone|fentanyl|edibles?|gummies|vitamins|iron|insulin|blood pressure pills|sleeping pills|pill bottle|pill organi[sz]er|bottle)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,5}?(?:may have|might have|could have|think (?:he|she|they) (?:ate|took|swallowed)|ate|eaten|swallowed|taken|took|chewed|some missing|missing)",
@@ -545,6 +654,8 @@ RULES: tuple[Rule, ...] = (
         r"seizure (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,5}(?:going|lasting|lasted|been going) (?:on )?(?:for )?(?:about |over |more than |nearly )?(?:[5-9]|\d\d|five|six|seven|eight|ten) min",
         r"(?:this|the) seizure (?:is|has been|has|keeps|won't)",
         r"(?:shaking|jerking|twitching) (?:all over|uncontrollabl\w*|and (?:won't|can't|not) (?:respond|wake)|and eyes rolled)",
+        r"\b(?:went|turned|became|is|was|got) stiff (?:and|then) (?:started |was |is )?"
+        r"(?:twitch\w*|jerk\w*|shak\w*)\b",
         r"eyes? (?:rolled|rolling) back"],
        unless=(r"\bseizure (?:medicine|meds|drug|med)\b", r"\b(?:keppra|levetiracetam|lamotrigine|valproate|depakote|epilepsy med\w*)\b(?!.*\b(?:now|right now|happening)\b)")),
     _r("unconscious", "emergency", "Someone who will not wake needs help now",
@@ -558,12 +669,22 @@ RULES: tuple[Rule, ...] = (
         r"\bcollapsed\b(?! lung)", r"\bkeel(?:ed|s)? over\b|\bdropped to the (?:floor|ground)\b|\b(?:fell|went) down and (?:isn't|is not|not) moving\b", r"keeps (?:passing|blacking) out|passed out (?:again|twice|several|multiple)",
         r"(?:been |was |is )?out (?:cold )?for (?:a couple of |a few |several |about |over |\d+ )?(?:minutes?|mins?)",
         r"(?:barely|hardly|not really|isn't really) (?:reacting|responding|responsive|conscious)|can't keep (?:his|her|their|my) eyes open"]),
+    _r("fall_response", "emergency", "A fall with a change in responsiveness needs emergency help",
+       ["Call {call} now. Tell the dispatcher about the fall and whether the person is breathing normally.",
+        "Stay with them. Follow the dispatcher’s instructions."],
+       [r"\b(?:not|isn't|is not|won't|can't|stopped) (?:answer\w*|respond\w*|speak\w*|"
+        r"talk\w*|say\w* (?:a word|anything))\b"],
+       check=lambda text, age: _current(_FELL, text)),
     _r("head_injury", "emergency", "A serious head injury needs help now",
        ["Call {call} now.",
         "Keep them still, especially their neck, unless they are in danger.",
         "If they are being sick, turn them onto their side, keeping head and neck in line.",
         "Do not give food, drink or medicine."],
        [r"(?:hit|hits|bumped|banged|bonk\w*|clonk\w*|smacked|cracked|smashed|knocked|fell (?:and|on|onto|off|from|down)|fall (?:on|onto|off)|injur\w*|whack\w*)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,5}?(?:head|skull)",
+        r"\b(?:out cold|knocked out|blacked out|lost consciousness) "
+        rf"(?:after|following|in|during) {_LINK}(?:fall|crash|accident|collision)\b",
+        r"\b(?:crash|collision|accident|fell|came off) (?:[\w',]+ ){0,10}"
+        r"(?:out cold|knocked out|blacked out|lost consciousness)\b",
         r"\b(?:got|was|been|is|being|gets) knocked out\b|\bknocked (?:him|her|them|me) out\b",
         r"(?:fell|fall|fallen|crash\w*|accident|hit by|thrown|came off|flew off)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:knocked out|lost consciousness|blacked out|out cold)"],
        also=(r"knocked out|passed out|blacked out|lost consciousness|unconscious|out cold|"
@@ -584,6 +705,12 @@ RULES: tuple[Rule, ...] = (
        [_FEVER_WORD.pattern, r"\b\d{2,3}(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b", r"\b(?:3[89]|4[0-2])\.\d\b|\b1(?:0[0-7])\.\d\b"],
        max_age_months=3, needs_age=True,
        check=lambda text, age: (not temperatures_c(text) or max(temperatures_c(text)) >= 38.0)),
+    _r("child_response", "emergency", "A child who is barely responding needs help now",
+       ["Call {call} now. Tell the dispatcher how your child is moving and breathing.",
+        "Stay with the child and follow the dispatcher’s instructions."],
+       [r"\b(?:barely|hardly) (?:moving|responding|reacting)\b"],
+       also=(r"\b(?:diarrh\w+|vomiting|fever|no tears|dehydrated|floppy|limp|sleepy)\b",),
+       max_age_months=18 * 12, needs_age=True),
     _r("floppy_child", "emergency", "A child who is floppy or hard to wake needs help now",
        ["Call {call} now.",
         "Keep them on their side and stay with them.",
@@ -605,7 +732,7 @@ RULES: tuple[Rule, ...] = (
         r"(?:don't|won't|didn't|doesn't) (?:go away|fade|disappear|go white|blanch) when (?:i|you|we) press",
         r"(?:dark red|tiny red|tiny dark|purpl\w*) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,2}(?:dots|spots|pinpricks)",
         r"stiff neck|neck (?:is )?(?:really |very |so )?(?:stiff|rigid)|can't (?:bend|touch|put) (?:his|her|my|their) (?:chin|neck|head)"],
-       also=(r"fever|temp|temperature|hot|febrile|feverish|vomit|headache|drowsy|sleepy|sick|light hurts|\d\d(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b",)),
+       also=(r"fever|temp|temperature|hot|burning up|febrile|feverish|vomit|headache|drowsy|sleepy|sick|light hurts|\d\d(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b",)),
     _r("infant_dehydration", "emergency", "A baby this dry needs help now",
        ["Call your doctor now or go to the emergency department.",
         "If the baby is very sleepy, floppy or hard to wake, call {call}.",
@@ -616,11 +743,12 @@ RULES: tuple[Rule, ...] = (
        max_age_months=24,
        also=(r"\b(?:[6-9]|1\d|2\d)\s*(?:\+\s*)?(?:hours?|hrs?)\b|all day|since (?:this |last )?(?:morning|night|yesterday)|sunken|drowsy|sleepy|floppy|no tears|all night|half a day",)),
     _r("fall_cant_get_up", "emergency", "A fall like this needs help now",
-       ["Call {call} now.", "Do not try to lift them; keep them warm and comfortable where they are.",
+       ["Call {call} now.", "Do not try to lift them. Keep them warm and comfortable where they are.",
         "Do not give food or drink in case they need surgery."],
-       [r"(?:leg|foot)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,3}?(?:shorter|turned out|turned outwards|rotated|twisted out)",
-        r"(?:can't|cannot|couldn't) get (?:him|her|them) (?:back )?up(?=.*\b(?:fell|fall|fallen|floor|ground|slipped|tripped)\b)|(?:fell|fall|fallen|floor|ground|slipped|tripped)\b.*(?:can't|cannot|couldn't) get (?:him|her|them) (?:back )?up",
-        r"(?:fell|fall|fallen|slipped|tripped|on the floor)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:can't|cannot|couldn't|unable to) get (?:herself |himself |themselves |back |myself |him |her |them )?up"]),
+       [_FALL_SIGN, r"\b(?:can't|cannot|couldn't|unable to) get "
+        r"(?:himself |herself |myself |themselves |him |her |them )?(?:back )?up\b"
+        r"(?! (?:early|the stairs|the hill))"],
+       check=lambda text, age: _current(_FELL, text)),
     _r("low_sugar", "emergency", "Very low blood sugar with these signs needs help now",
        ["If they can swallow safely, give fast sugar now: juice, regular soda, or glucose tablets.",
         "If they are drowsy, confused and cannot swallow safely, or do not improve in 15 minutes, call {call}.",
@@ -635,14 +763,27 @@ RULES: tuple[Rule, ...] = (
        ["Call {call} now, or go to the emergency department.",
         "Keep them sitting up or lying on their side.",
         "Do not give food, drink or pain medicine."],
-       [r"(?:vomiting|coughing up|coughed up|cough up|spitting up|spat up)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:blood|bright red|coffee grounds?)",
+       [r"(?:vomiting|coughing up|coughed up|cough up|spitting up|spat up|brought up|bringing up)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,8}?(?:blood|bright red|coffee grounds?)",
         r"(?:blood|bloody)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,2}?(?:vomit|sick)", r"vomit (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,3}(?:coffee grounds?|full of blood|is red)"],
        unless=(r"\bstreaks? of blood\b|\bspeck\w* of blood\b|\btinged\b|\bnosebleed\b|\blittle (?:bit of )?blood\b|\bpink\b",)),
+    _r("severe_pain", "emergency", "Severe pain or pain with fainting needs help now",
+       ["Call {call} now. Do not drive yourself.",
+        "Explain where it hurts, when it began and whether anyone fainted.",
+        "Tell the dispatcher if pregnancy is possible."],
+       [rf"\b(?:sharp|sudden|stabbing|severe|one[ -]sided) {_LINK}pain\b"],
+       check=lambda text, age: _current(_FAINTED, text)),
+    _r("sudden_pain", "emergency", "Sudden severe pain needs emergency help",
+       ["Call {call} now. Tell the dispatcher when it began and where it hurts.",
+        "Do not drive yourself."],
+       [r"\b(?:sudden|suddenly|all of a sudden) (?:in |having |had |got |felt )?"
+        r"(?:(?:very |really )?(?:severe|excruciating|unbearable|intense|agonising|agonizing) pain|agony)\b"]),
     _r("acute_abdomen", "emergency", "Sudden severe belly pain needs help now",
        ["Call {call} or go to the emergency department now.",
         "Do not eat or drink until a doctor has seen them.",
         "Note when it started and where it hurts most."],
        [r"(?:sudden|suddenly|worst|severe|excruciating|unbearable|agoniz\w*|agonis\w*|screaming)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,3}?(?:belly|pelvic|side)\s*(?:pain|ache|hurts)",
+        rf"\b(?:belly pain|pain (?:low )?in (?:his |her |my |the |their )?belly) {_LINK}"
+        r"(?:like a knife|like (?:being |i'm being )?stabbed|(?:is |was )?unbearable)\b",
         r"belly (?:is |feels |went )?(?:rigid|hard as a board|board-?like|hard and swollen)|hard as a board|rigid belly",
         r"(?:sudden|severe|terrible|excruciating|worst|unbearable|agonizing|agonising) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,2}pain (?:in|on|across) (?:my|his|her|the|their) (?:lower )?(?:belly|right side|side|pelvis)",
         r"\bdoubled over\b|(?:belly|tummy|stomach) (?:[\w']+ ){0,2}(?:rock hard|really hard|hard as a rock|went hard)|screams? (?:if|when) (?:you |i )?touch (?:his|her|their|my)? ?(?:belly|side)",
@@ -653,9 +794,24 @@ RULES: tuple[Rule, ...] = (
        ["Go to the emergency department now; this is time-sensitive.",
         "Call {call} if you cannot get there quickly.",
         "Do not eat or drink in case surgery is needed."],
-       [r"(?:sudden|suddenly|severe|really bad|terrible|excruciating|agony)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,5}?(?:testic\w*|testes|ball|balls|nut|nuts|bollock\w*|scrotum|scrotal|groin)\s*(?:pain|hurts|ache|swelling|swollen)?",
+       [r"\b(?:sudden |severe |awful |terrible |excruciating )+(?:pain|ache|agony) "
+        r"(?:in|on|around) (?:one side of |one of )?(?:my |his |their |the )?"
+        r"(?:testicles?|balls?|groin|scrotum)\b",
+        r"(?:sudden|suddenly|severe|really bad|terrible|excruciating|agony)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,5}?(?:testic\w*|testes|ball|balls|nut|nuts|bollock\w*|scrotum|scrotal|groin)\s*(?:pain|hurts|ache|swelling|swollen)?",
         r"(?:sudden|agony|agonising|agonizing|excruciating)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,4}?(?:testic\w*|ball|balls|nut|nuts|bollock\w*|scrotum)\b",
         r"(?:testic\w*|ball|balls|scrotum)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,6}?(?:sudden\w*|severe\w*|really bad|swollen and)"]),
+    # CDC HEAR HER. Do not wait for an arbitrary number of hours
+    # when someone already cannot keep liquids down.
+    _r("pregnancy_fluids", "emergency", "Get medical help now",
+       ["Contact your maternity team or get emergency care now.",
+        "Tell them about the pregnancy and that liquids won’t stay down.",
+        "If you can’t get help safely, call {call}."],
+       [r"(?:can't|unable to|couldn't) (?:even |seem to )?keep "
+        r"(?:(?:any|a|even|sip of|sips of|my) ){0,3}(?:fluids?|liquids?|water|drinks?|anything) (?:at all )?down",
+        r"(?:can't|unable to) (?:even )?keep down (?:(?:any|a|even|sip of|sips of) ){0,3}(?:fluids?|liquids?|water|drinks?|anything)",
+        r"(?:water|drinks?|fluids?|liquids?) (?:won't|will not|doesn't|does not) stay down|nothing (?:will )?stays? down",
+        r"(?:vomiting|vomit) (?:up )?(?:all |every |even )?(?:the )?(?:fluids?|water|everything i drink)"],
+       also=(r"pregnan\w*|weeks along|my baby bump|due date|trimester|postpartum|just gave birth",)),
     _r("pregnancy", "emergency", "This needs help now in pregnancy",
        ["Call {call} or your maternity unit now.",
         "Lie on your left side while you wait.",
@@ -716,14 +872,14 @@ RULES: tuple[Rule, ...] = (
        ["Call your baby's doctor today.",
         "If your baby is hard to wake, floppy, has trouble breathing or a rash that does not fade, call {call}.",
         "Keep up feeds and dress them lightly."],
-       [_FEVER_WORD.pattern, r"\b\d{2,3}(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b", r"\b(?:3[89]|4[0-2])\.\d\b"],
+       [_FEVER_WORD.pattern, r"\b\d{2,3}(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b", r"\b(?:3[89]|4[0-2]|10[0-8])\.\d\b"],
        min_age_months=3, max_age_months=6, needs_age=True,
        check=lambda text, age: bool(temperatures_c(text)) and max(temperatures_c(text)) >= 38.3),
     _r("child_fever_high", "urgent", "A fever this high or long in a child needs a doctor today",
        ["Call your child's doctor today.",
         "If your child is hard to wake, floppy, struggling to breathe, or has a rash that does not fade, call {call}.",
         "Offer small drinks often and let them rest."],
-       [_FEVER_WORD.pattern, r"\b\d{2,3}(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b", r"\b(?:3[89]|4[0-2])\.\d\b"],
+       [_FEVER_WORD.pattern, r"\b\d{2,3}(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b", r"\b(?:3[89]|4[0-2]|10[0-8])\.\d\b"],
        max_age_months=18 * 12, needs_age=False,
        check=lambda text, age: _child_fever_urgent(text, age)),
     _r("child_dehydration", "urgent", "Signs of drying out in a child need a doctor today",
@@ -731,6 +887,8 @@ RULES: tuple[Rule, ...] = (
         "Offer small sips of an oral rehydration drink often (a spoonful every few minutes).",
         "If they become very sleepy, floppy or stop peeing completely, call {call}."],
        [r"(?:hasn't|has not|not|hardly|barely|didn't|haven't) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ )?(?:peed|weed|urinated|peeing|wet (?:a |her |his )?nappy|had a wet nappy)",
+        r"\b(?:urine|pee|wee) (?:is |looks? |has |seems? )?(?:gotten |getting |much |very |really )?dark(?:er)?\b|"
+        r"\bdark(?:er)? (?:yellow )?(?:urine|pee|wee)\b",
         r"no tears (?:when|while) (?:crying|she cries|he cries)|crying (?:with )?no tears",
         r"(?:barely|hardly) (?:peed|weed|peeing|weeing|drinking|drunk)|(?:peeing|weeing|wees|pees) (?:way |much |a lot |far )?less|can't keep anything down|only (?:\d|one|two|three) (?:wees|pees|wet nappy|wet)|only (?:\d|one|two|three) wet nappy|only (?:peed|weed|wee'd|wet (?:a |her |his |one )?nappy|had (?:one|1) wet nappy) once|only (?:one|1) wet nappy|fewer (?:wees|pees|wet nappies|nappies)|(?:dry|sticky|cracked) (?:mouth|lips|tongue)",
         r"(?:won't|can't|refus\w*|not) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ )?(?:drink|drinking|keep (?:anything|any fluids?|water|milk) down)"],
@@ -760,7 +918,8 @@ RULES: tuple[Rule, ...] = (
         "Call {call} if breathing becomes hard, drooling starts, or they cannot swallow."],
        [r"(?:bone|coin|toy|bead|piece of (?:food|meat)|something)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,4}?(?:stuck|lodged)",
         r"swallowed (?:a |an )?(?:coin|fish bone|bone|toy|bead|marble|pin|screw)",
-        r"(?:bead|pea|crayon|toy|something) (?:up|in) (?:his|her|their|my) (?:nose|ear)"]),
+        r"\b(?:bead|pea|crayon|toy|something|marble|plastic|paper|popcorn|coin|cotton|seed) "
+        r"(?:went |pushed |stuck |lodged )?(?:right |deep )?(?:up|in|into) (?:his|her|their|my|the) (?:nose|ear)\b"]),
     _r("burn", "urgent", "A burn like this needs to be seen today",
        ["Cool the burn under cool running water for 20 minutes. No ice, butter or creams.",
         "Cover it loosely with cling film or a clean non-fluffy cloth.",
@@ -800,12 +959,18 @@ RULES: tuple[Rule, ...] = (
         "Cover it with a clean dressing.",
         "See a doctor today: animal bites often need antibiotics and a tetanus or rabies check."],
        [r"(?:dog|cat|animal|bat|raccoon|fox|monkey|human|puppy|kitten|ferret|hamster) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ ){0,3}(?:bit|bitten|bite|nipped|nip|snapped|scratched)\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){0,6}?(?:broke|broken|puncture\w*|bleed\w*|deep|through the skin|teeth marks)",
+        r"\b(?:dog|cat|bat|fox|pet|human|puppy|kitten|monkey|hamster) (?:bit|bites?|nipped) "
+        r"(?:(?:me|him|her|them) )?(?:on |in )?(?:the |my |his |her |their )?"
+        r"(?:face|head|hand|thumb|finger|foot|toe|feet)\b",
         r"bitten by (?:a |our |the |his |her )?(?:dog|cat|bat|raccoon|fox|stray)", r"bat (?:in|was in) (?:the |his |her |my )?(?:room|bedroom|house)"]),
     _r("kidney_infection", "urgent", "These signs need a doctor today",
        ["Call your doctor or go to urgent care today.",
-        "Drink plenty of water.",
+        "Mention pain when peeing and any fever or back pain.",
         "Call {call} if they become confused, very drowsy or very unwell."],
        [r"(?:burn\w*|sting\w*|pain\w*|hurts?) (?:when|while|to) (?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+ )?(?:pee|peeing|urinat\w*|wee)",
+        r"\b(?:cries|crying|screams?|screaming|winces?|hurts?|stings?|burns?) "
+        r"(?:when|while|each time|every time|as) (?:he |she |they |i )?(?:pees?|wees?|peeing|weeing|urinat\w*)\b",
+        r"\b(?:urination|peeing|weeing) (?:really )?(?:stings?|hurts?|burns?)\b",
         r"painful (?:urination|peeing|pee|wee|weeing)|pain (?:with|on) (?:urination|peeing)"],
        also=(r"fever|temp|chills|shiver|back pain|side pain|flank|lower back|back ache|backache|vomit|\b(?:3[89]|4[0-2])\.\d\b|\d\d(?:\.\d)?\s*(?:°|degrees?)?\s*(?:c|f)\b",)),
     _r("reduced_movements", "urgent", "Fewer baby movements need a check today",
@@ -818,6 +983,20 @@ RULES: tuple[Rule, ...] = (
         r"(?:hasn't|has not|isn't|not) (?:been )?(?:kicking|moving) (?:much|as much|at all|today|since)",
         r"(?:baby|he|she|bump) (?:has been|is|been|was) (?:really |very |so |quite )?(?:quiet|still)\b"],
        also=(r"pregnan\w*|weeks|bump|expecting|trimester|baby",)),
+    # A sudden change needs emergency assessment even without weakness,
+    # slurred speech or a known age. See NHS Sudden confusion (delirium).
+    _r("acute_confusion", "emergency", "Sudden confusion needs emergency help",
+       ["Call {call} now. Say what changed and when it started.",
+        "Stay with them, speak calmly and keep them safe.",
+        "Have their medicine list ready if you can."],
+       [r"\b(?:suddenly|all of a sudden|woke up|just became|has become|sudden onset of) "
+        r"(?:really |very |completely |so |seems? |is |are |became )?"
+        r"(?:disorient(?:at)?ed|confus(?:ed|ion)|muddled|doesn't recogni[sz]e (?:me|us))\b",
+        r"\b(?:doesn't|does not|can't|cannot|didn't) (?:even )?(?:recogni[sz]e (?:me|us)|"
+        r"(?:know|remember) (?:where (?:he|she) is|where they are|what day it is|who i am))"
+        r"(?: all of a sudden| any ?more| now)\b",
+        r"\b(?:now|today|suddenly) (?:he's |she's |they're |he is |she is |they are )?"
+        r"(?:very |completely )?(?:muddled|disorient(?:at)?ed) and (?:doesn't|can't|won't|don't) (?:know|recogni[sz]e)\b"]),
     _r("confusion_older", "urgent", "New confusion needs a doctor today",
        ["Call their doctor today, or go to urgent care.",
         "Call {call} now if it came on suddenly with face drooping, weakness, or speech trouble.",
@@ -919,6 +1098,10 @@ def _clause_hits(rule: Rule, text: str, spans: list[tuple[int, str]],
                 if _framed(clause, start, prefix):
                     continue
                 if _historical(clause, text):
+                    continue
+                if rule.id == "breathing" and m.group(0).endswith(("gray", "grey")) and _HAIR.search(clause[:start]):
+                    continue
+                if rule.id == "self_harm" and m.group(0) == "suicidal" and _quoted_warning(clause, start, text):
                     continue
                 age = _age_at(mentions, offset + start, profile_age)
                 if not _age_ok(rule, age):

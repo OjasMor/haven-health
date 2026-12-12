@@ -49,16 +49,18 @@ public func resolveLaunch(
     conf: [String: String],
     home: String,
     isExecutable: (String) -> Bool,
-    parentPid: Int32
+    parentPid: Int32,
+    sample: Bool = false
 ) -> Result<LaunchSpec, LaunchProblem> {
-    if let cmd = env["HAVEN_DEV_SERVER_CMD"], !cmd.trimmingCharacters(in: .whitespaces).isEmpty {
+    // A sample window may never reuse a development command that could open the real home.
+    if !sample, let cmd = env["HAVEN_DEV_SERVER_CMD"], !cmd.trimmingCharacters(in: .whitespaces).isEmpty {
         return .success(LaunchSpec(argv: ["/bin/sh", "-c", cmd], workingDirectory: home,
                                    summary: "development command"))
     }
     let configured = (conf["launcher"] ?? conf["server"]).map { expandTilde($0, home: home) }
     let launcher = configured ?? defaultLauncher(home: home)
     guard launcher.hasPrefix("/"), isExecutable(launcher) else { return .failure(.launcherMissing(launcher)) }
-    return .success(LaunchSpec(argv: [launcher, "serve", "--parent-pid", String(parentPid)],
+    return .success(LaunchSpec(argv: [launcher, sample ? "demo" : "serve", "--parent-pid", String(parentPid)],
                                workingDirectory: home, summary: launcher))
 }
 

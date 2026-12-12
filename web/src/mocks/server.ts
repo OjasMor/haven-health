@@ -193,6 +193,9 @@ function labSeries(memberId: string, kind: RecordKind): LabSeries[] {
       value2: typeof r.detail.diastolic === "number" ? r.detail.diastolic : null,
       flag: r.flag ?? null,
       record_id: r.id,
+      ref_low: r.ref_low, ref_high: r.ref_high, provider: r.provider, source: r.source,
+      original_unit: r.unit, original_value: r.value_num, test_code: r.code,
+      range_source: r.ref_low != null || r.ref_high != null ? "record" : null,
       // Stands in for the server's plain-words notes (e.g. a low resting pulse).
       note: r.code === "40443-4" && (r.value_num ?? 99) < 62 ? "Lower than most adults. Common in people who exercise regularly." : null,
     }));
@@ -468,7 +471,7 @@ const status = () => ({
   version: "0.1.0",
   consent_accepted: db.consent,
   onboarding_done: db.onboarding,
-  vault: { encrypted: true, filevault: true, path: "~/Library/Application Support/Haven" },
+  vault: { encrypted: true, key_store: "keychain", filevault: true, path: "~/Library/Application Support/Haven" },
   ready: db.models.some((m) => m.role === "doctor" && (m.state === "ready" || m.state === "loaded")),
   memory_gb: 64,
 });
@@ -487,6 +490,13 @@ on("POST", "/api/onboarding", (_m, r) => {
 on("GET", "/api/settings", () => json(db.settings));
 on("PUT", "/api/settings", (_m, r) => {
   Object.assign(db.settings, r.body);
+  const preferred = db.settings.doctor_model ?? "medgemma-2-26b-q8_0";
+  for (const model of db.models) {
+    if (model.role === "doctor") {
+      model.recommended = model.id === preferred;
+      model.optional_followup = preferred === "medgemma-2-26b-q8_0" && model.id === "medgemma-2-26b-q4_k_m";
+    }
+  }
   return json(db.settings);
 });
 on("GET", "/api/vault/usage", () =>
@@ -627,6 +637,12 @@ on("POST", "/api/members/{id}/purge", (m) => {
   db.records = db.records.filter((r) => r.member_id !== m[1]);
   return json(null, 204);
 });
+on("GET", "/api/profile-session", () =>
+  json({ generation: 0, remaining_ms: db.unlocked.size ? db.settings.profile_lock_minutes * 60_000 : 0 }));
+on("POST", "/api/profile-session", (_m, r) => {
+  if ((r.body as { action: string }).action === "lock") db.unlocked.clear();
+  return json({ generation: 0, remaining_ms: db.unlocked.size ? db.settings.profile_lock_minutes * 60_000 : 0 });
+});
 on("POST", "/api/members/{id}/relock", (m) => {
   db.unlocked.delete(m[1]!);
   return json({ member_id: m[1], locked: db.locks.has(m[1]!), unlocked: false });
@@ -636,6 +652,11 @@ on("GET", "/api/members/{id}/overview", (m) => {
   if (!visibleMember(m[1])) return err(423, "locked", "This profile is locked.");
   return json(overview(m[1]!));
 });
+on("GET", "/api/lab-library", () => json([
+  { key: "ferritin", title: "Ferritin", what: "A protein that stores iron.", codes: ["2276-4"], aliases: ["iron", "iron stores"], guide: null },
+  { key: "hba1c", title: "Hemoglobin A1c", what: "An estimate of your average blood sugar over the past few months.", codes: ["4548-4"], aliases: ["A1c", "blood sugar"], guide: null },
+  { key: "ldl", title: "LDL cholesterol", what: "How much cholesterol is carried by LDL particles.", codes: ["13457-7"], aliases: ["cholesterol"], guide: null },
+]));
 on("GET", "/api/members/{id}/labs", (m, r) => {
   if (scenario === "broken") return err(500, "internal", "Haven could not open these results just now.");
   if (!visibleMember(m[1])) return err(423, "locked", "This profile is locked.");
@@ -914,6 +935,7 @@ on("DELETE", "/api/conversations/{id}", (m) => {
   db.conversations = db.conversations.filter((x) => x.conversation.id !== m[1]);
   return json(null, 204);
 });
+on("POST", "/api/ask/screen", (_m, r) => json(emergencyFor((r.body as { content: string }).content) ?? null));
 on("POST", "/api/conversations/{id}/messages", (m, r) => {
   const c = db.conversations.find((x) => x.conversation.id === m[1]);
   if (!c) return err(404, "not_found", "That conversation is not in Haven any more.");
@@ -979,7 +1001,9 @@ on("GET", "/api/visits/{id}", (m) => {
 });
 on("PATCH", "/api/visits/{id}", (m, r) => {
   const v = db.visits.find((x) => x.id === m[1])!;
-  Object.assign(v, r.body, { updated_at: now() });
+  const { add_questions, ...body } = r.body as { add_questions?: string[] };
+  if (add_questions) v.questions = [...new Set([...v.questions, ...add_questions])];
+  Object.assign(v, body, { updated_at: now() });
   return json(v);
 });
 on("DELETE", "/api/visits/{id}", (m) => {

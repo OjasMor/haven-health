@@ -1,19 +1,18 @@
-// Today: the owner's sketch. A date, a gentle line, the family, the ask box, four doors.
-// Below the fold, for the person chosen: recent results, medicines, the next visit, and
-// anything to discuss with the doctor.
-
+// Today brings the selected person's question, lab history and next visit together.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../api/client";
-import type { HealthRecord, Overview, Visit } from "../api/types";
+import type { HealthRecord, LabSeries, Overview, Visit } from "../api/types";
 import { FOCUS_ASK_EVENT } from "../app/Frame";
 import { useApp } from "../app/state";
 import { Avatar, AvatarRow } from "../components/Avatar";
 import { RangeBar } from "../components/Charts";
-import { Icon, type IconName } from "../components/Icon";
+import { LabEntry } from "../components/LabEntry";
+import { LabLibrary } from "../components/LabLibrary";
+import { Icon } from "../components/Icon";
 import { Button, EmptyState, ErrorNote } from "../components/ui";
 import { MemberDialog } from "./Family";
 import { labTitle, medName } from "../lib/labels";
-import { AttachButton, AttachmentChips, droppedFiles, pastedFiles, setHandoff, useChatAttachments, whoseRecords } from "../components/Attach";
+import { AttachButton, AttachmentChips, droppedFiles, pastedFiles, useChatAttachments, whoseRecords } from "../components/Attach";
 import {
   dayLine,
   firstName,
@@ -27,43 +26,30 @@ import {
   relativeDay,
   relativeDayInline,
   shortDate,
+  seriesForDisplay,
   today,
 } from "../lib/format";
 import { dedupeMedicines, foldSameAs } from "../lib/merge";
 import { errorWords, useResource } from "../lib/hooks";
-import { href, navigate } from "../lib/router";
-
-const LINES = [
-  "A little care goes a long way.",
-  "Small steps, every day.",
-  "Looking after each other.",
-  "Rest is part of the work.",
-  "Questions are always welcome here.",
-  "One thing at a time.",
-  "Caring for them, and for you.",
-];
-
-function lineForToday(): string {
-  const d = today();
-  const start = new Date(d.getFullYear(), 0, 0);
-  const dayOfYear = Math.floor((d.getTime() - start.getTime()) / 86_400_000);
-  return LINES[dayOfYear % LINES.length]!;
-}
+import { askHaven, href, navigate } from "../lib/router";
+import { LabSpotlight } from "../components/LabReview";
+import { measured, readingIds, reviewRows, when } from "../lib/labs";
 
 const TODAY_DROP = "haven:today-drop";
 
-function AskBox({ memberId }: { memberId: string | null }) {
+function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[] }) {
   const [text, setText] = useState("");
   const [over, setOver] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const { focus } = useApp();
+  const { focus, status, download } = useApp();
+  const first = useMemo(() => reviewRows(labs)[0], [labs]);
   const att = useChatAttachments(focus);
 
   useEffect(() => {
-    const on = () => ref.current?.focus();
+    const on = () => ref.current ? ref.current.focus() : navigate("/ask", { member: memberId });
     window.addEventListener(FOCUS_ASK_EVENT, on);
     return () => window.removeEventListener(FOCUS_ASK_EVENT, on);
-  }, []);
+  }, [memberId]);
   // Files dropped anywhere on Today join the question (QA: a drop outside the box did nothing).
   useEffect(() => {
     const on = (e: Event) => {
@@ -86,8 +72,7 @@ function AskBox({ memberId }: { memberId: string | null }) {
       return;
     }
     // The photos and files go with the question into the conversation it opens.
-    setHandoff(ready);
-    navigate("/ask", q ? { q, member: memberId, send: "1" } : { member: memberId });
+    askHaven(memberId, q, [], true, ready);
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -95,6 +80,22 @@ function AskBox({ memberId }: { memberId: string | null }) {
       send();
     }
   };
+  if (!status.ready && !att.items.length && !text) {
+    const installing = download?.state === "downloading";
+    return (
+      <section className="today-library">
+        <div>
+          <h2>Understand a lab test</h2>
+          <p>Look up names, abbreviations and what each test measures. Works offline.</p>
+          {!status.sample && <a className="trend-link" href="#/settings/advanced">
+            {installing ? `Downloading the model for Ask Haven, ${Math.round(download.progress * 100)}%` : "Set up a local model for Ask Haven"}
+            <Icon name="arrowRight" size={15} />
+          </a>}
+        </div>
+        <LabLibrary memberId={memberId} labs={labs} label="Look up a test" />
+      </section>
+    );
+  }
   const who = focus ? (focus.relation?.toLowerCase() === "me" ? "you" : firstName(focus.name)) : "anyone";
   return (
     <form
@@ -119,13 +120,18 @@ function AskBox({ memberId }: { memberId: string | null }) {
         void att.add(files);
       }}
     >
-      <label htmlFor="today-ask" className="today-ask-label">
-        What's on your mind?
-      </label>
+      <div className="today-ask-top">
+        <label htmlFor="today-ask" className="today-ask-label">
+          <Icon name="ask" size={21} />Ask Haven
+        </label>
+        <span className="today-ask-hint">
+          <Icon name="lock" size={14} /> {isLockedNow(focus) ? "Profile locked" : `Uses ${whoseRecords(focus)} records`} · On this Mac
+        </span>
+      </div>
       <textarea
         id="today-ask"
         ref={ref}
-        rows={2}
+        rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKey}
@@ -133,17 +139,22 @@ function AskBox({ memberId }: { memberId: string | null }) {
           const files = pastedFiles(e);
           if (files.length) {
             e.preventDefault();
-            void att.add(files);
+            if (!status.sample) void att.add(files);
           }
         }}
-        placeholder={`Ask about symptoms, results, or anything health related for ${who}…`}
+        placeholder={`Ask about ${who === "you" ? "your" : possessive(who)} results, medicines or symptoms…`}
       />
+      {!status.ready && <p className="soft small">A local model is needed for answers. <a href="#/settings/advanced">Set up Ask Haven</a></p>}
       <AttachmentChips items={att.items} onRemove={att.remove} />
       <div className="today-ask-foot">
-        <AttachButton onFiles={(f) => void att.add(f)} />
-        <span className="today-ask-hint">
-          <Icon name="lock" size={12} strokeWidth={1.8} /> Uses {whoseRecords(focus)} records. Stays on this Mac.
-        </span>
+        {!status.sample && <AttachButton onFiles={(f) => void att.add(f)} />}
+        <div className="today-prompts">
+          {!text && !att.items.length && first && status.ready ? <button type="button" onClick={() => askHaven(memberId,
+            `Explain the selected ${first.series.title} results in plain words. What should I ask at the next visit?`, readingIds([first]))}>
+            Explain {first.series.title}
+          </button> : null}
+          {!status.sample && !text && !att.items.length && memberId ? <a href={href("/add", { member: memberId })}>Import a report</a> : null}
+        </div>
         <button type="submit" className="send-btn" aria-label="Ask" disabled={(!text.trim() && !att.items.some((x) => x.state === "ready")) || att.busy}>
           <Icon name="send" size={18} strokeWidth={2} />
         </button>
@@ -151,13 +162,6 @@ function AskBox({ memberId }: { memberId: string | null }) {
     </form>
   );
 }
-
-const DOORS: { label: string; icon: IconName; to: string }[] = [
-  { label: "Understand results", icon: "flask", to: "/health" },
-  { label: "Health trends", icon: "trend", to: "/health?kind=vital" },
-  { label: "Prepare for a visit", icon: "visits", to: "/visits?new=1" },
-  { label: "Add a record", icon: "plus", to: "/add" },
-];
 
 function Section({ title, action, children }: { title: string; action?: { label: string; href: string }; children: React.ReactNode }) {
   return (
@@ -225,8 +229,8 @@ function VisitCard({ v, showWho }: { v: Visit; showWho?: boolean }) {
   );
 }
 
-function Below({ memberId }: { memberId: string }) {
-  const { memberById } = useApp();
+function Below({ memberId, series }: { memberId: string; series: LabSeries[] }) {
+  const { memberById, openQuickAdd, status } = useApp();
   const member = memberById(memberId);
   const ov = useResource<Overview>((s) => api.overview(memberId, s), [memberId]);
   const visits = useResource<Visit[]>(() => api.visits(memberId), [memberId]);
@@ -234,20 +238,32 @@ function Below({ memberId }: { memberId: string }) {
   const name = member ? (member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)) : "";
 
   const discuss = useMemo(() => {
-    const items: { id: string; text: string; sub: string; record?: HealthRecord }[] = [];
+    const items: { id: string; text: string; sub: string; ask?: string; ids?: string[] }[] = [];
     // Only the latest result of each kind counts; an old flag that has since settled does not.
     // Home readings (typed or from Apple Health) count too: a blood sugar of 250 is worth raising.
-    for (const r of dedupeByTitle([...(ov.data?.recent_labs ?? []), ...Object.values(ov.data?.vitals ?? {})])) {
-      if (isDiscuss(r.flag)) {
-        items.push({ id: r.id, text: labTitle(r), sub: `${recordValue(r)}. ${flagWords(r.flag)}.`, record: r });
+    for (const r of reviewRows(series)) {
+      if (isDiscuss(r.point.flag)) {
+        items.push({
+          id: r.point.record_id ?? r.series.key,
+          text: r.series.title,
+          sub: `${measured(r.point, r.series.unit)}. ${flagWords(r.point.flag)}. ${when(r.point)}.`,
+          ask: `Can you explain this ${r.series.title} result?`,
+          ids: readingIds([r]),
+        });
       }
     }
-    const v = visits.data?.find((x) => x.questions?.length);
+    for (const r of dedupeByTitle([...(series.length ? [] : ov.data?.recent_labs ?? []), ...Object.values(ov.data?.vitals ?? {})])) {
+      if (isDiscuss(r.flag)) {
+        items.push({ id: r.id, text: labTitle(r), sub: `${recordValue(r)}. ${flagWords(r.flag)}.`, ask: `Can you explain this ${r.title} result of ${recordValue(r)}?`, ids: r.kind === "lab" ? [r.id] : [] });
+      }
+    }
+    const v = visits.data?.filter((x) => x.questions?.length && (!x.visit_date || x.visit_date >= isoDate(today())))
+      .sort((a, b) => (a.visit_date || "9999").localeCompare(b.visit_date || "9999"))[0];
     for (const q of v?.questions ?? []) {
-      items.push({ id: q, text: q, sub: "Saved for the next visit" });
+      items.push({ id: q, text: q, sub: `Saved for ${v?.title}` });
     }
     return items;
-  }, [ov.data, visits.data]);
+  }, [ov.data, visits.data, series]);
 
   if (isLockedNow(member)) {
     return (
@@ -276,34 +292,44 @@ function Below({ memberId }: { memberId: string }) {
   // Lab results first; with none yet, the latest home measurements.
   const vitals = Object.values(o.vitals).sort((a, b) => (b.occurred_at ?? "").localeCompare(a.occurred_at ?? ""));
   const onlyVitals = o.recent_labs.length === 0 && vitals.length > 0;
-  const labs = (onlyVitals ? vitals : dedupeByTitle(o.recent_labs)).slice(0, 5);
+  const labs = (onlyVitals || series.length ? vitals : dedupeByTitle(o.recent_labs)).slice(0, 5);
   const total = Object.values(o.counts).reduce((s, n) => s + n, 0);
-  const empty = labs.length === 0 && o.medications.length === 0 && !upcoming && total === 0;
+  const empty = !series.length && labs.length === 0 && o.medications.length === 0 && !upcoming && total === 0;
 
   if (empty) {
     return (
       <div className="today-below">
-        <EmptyState
-          icon="records"
-          title={`Nothing here yet for ${name}`}
-          action={
-            <Button variant="primary" icon="plus" onClick={() => navigate("/add", { member: memberId })}>
-              Add a record
-            </Button>
-          }
-        >
-          <p>Add a lab report, an Apple Health export or a photo of a prescription, and results, medicines and visits will show up here.</p>
-        </EmptyState>
+        <section className="first-record">
+          <h2>{name === "you" ? "Start your health record" : `Start ${possessive(name)} health record`}</h2>
+          <div>
+            <button type="button" onClick={() => navigate("/add", { member: memberId })}>
+              <Icon name="records" size={22} />
+              <span><strong>Bring in a report</strong><span>Use a PDF, lab spreadsheet, photo or patient portal download.</span></span>
+              <Icon name="chevronRight" size={17} />
+            </button>
+            <button type="button" onClick={() => openQuickAdd({ kind: "measurement", memberId })}>
+              <Icon name="health" size={22} />
+              <span><strong>Log a measurement</strong><span>Keep track of weight, blood pressure and more over time.</span></span>
+              <Icon name="chevronRight" size={17} />
+            </button>
+          </div>
+          <div className="first-extras">
+            <LabEntry memberId={memberId} label="Type or paste lab results" />
+            {status.ready && <LabLibrary memberId={memberId} labs={series} label="Look up a test" />}
+            <a className="trend-link" href={href("/add", { member: memberId })}>Connect Apple Health or find portal instructions <Icon name="arrowRight" size={16} /></a>
+          </div>
+        </section>
       </div>
     );
   }
 
   return (
     <div className="today-below">
+      {series.length > 0 && <LabSpotlight list={series} memberId={memberId} />}
       <div className="today-grid">
-        <Section
-          title={onlyVitals ? "Recent measurements" : "Recent results"}
-          action={onlyVitals ? { label: "Trends", href: href("/health", { member: memberId, kind: "vital" }) } : { label: "All results", href: href("/health", { member: memberId }) }}
+        {(!series.length || vitals.length > 0) && <Section
+          title={onlyVitals || series.length ? "Recent measurements" : "Recent results"}
+          action={onlyVitals || series.length ? { label: "Trends", href: href("/health", { member: memberId, kind: "vital" }) } : { label: "All results", href: href("/health", { member: memberId }) }}
         >
           {labs.length ? (
             <ul className="result-list">
@@ -314,7 +340,7 @@ function Below({ memberId }: { memberId: string }) {
           ) : (
             <p className="soft">No results yet. Lab reports you add show up here.</p>
           )}
-        </Section>
+        </Section>}
 
         <div className="today-side">
           <Section title="Next visit" action={{ label: "Visits", href: "#/visits" }}>
@@ -362,13 +388,13 @@ function Below({ memberId }: { memberId: string }) {
           <ul className="discuss-list">
             {discuss.map((d, i) => (
               <li key={`${i}-${d.id}`}>
-                {d.record ? <span className="discuss-mark" aria-hidden="true" /> : <Icon name="question" size={16} className="discuss-q" />}
+                {d.ask ? <span className="discuss-mark" aria-hidden="true" /> : <Icon name="question" size={16} className="discuss-q" />}
                 <span className="discuss-text">
                   <strong>{d.text}</strong>
                   <span className="soft small">{d.sub}</span>
                 </span>
-                {d.record ? (
-                  <Button size="sm" variant="quiet" onClick={() => navigate("/ask", { member: memberId, q: `Can you explain ${member?.relation?.toLowerCase() === "me" ? "my" : possessive(firstName(member?.name))} ${d.record!.title} result of ${recordValue(d.record!)}?`, send: "1" })}>
+                {d.ask && status.ready ? (
+                  <Button size="sm" variant="quiet" onClick={() => askHaven(memberId, d.ask!, d.ids)}>
                     Ask about this
                   </Button>
                 ) : null}
@@ -377,7 +403,7 @@ function Below({ memberId }: { memberId: string }) {
           </ul>
         ) : (
           <p className="soft discuss-none">
-            <Icon name="checkCircle" size={16} /> Nothing flagged right now. Results outside the usual range will appear here, along with questions you save.
+            Flags on your latest results and questions you save for a visit will appear here.
           </p>
         )}
       </Section>
@@ -390,10 +416,30 @@ function dedupeByTitle(rs: HealthRecord[]): HealthRecord[] {
   return rs.filter((r) => (seen.has(r.title) ? false : (seen.add(r.title), true)));
 }
 
+function PersonalToday({ memberId }: { memberId: string | null }) {
+  const { focus } = useApp();
+  const locked = isLockedNow(focus);
+  const results = useResource<LabSeries[]>(
+    async (signal) => memberId && !locked ? (await api.labs(memberId, "lab", signal)).map(seriesForDisplay) : [],
+    [memberId, locked],
+  );
+  const series = locked ? [] : results.data ?? [];
+  return (
+    <>
+      <AskBox memberId={memberId} labs={series} />
+      {results.error && !locked && <ErrorNote message={errorWords(results.error)} onRetry={results.reload} />}
+      {memberId && <Below memberId={memberId} series={series} />}
+    </>
+  );
+}
+
 export function Today() {
-  const { members, membersLoaded, focusId, setFocusId, refreshMembers } = useApp();
+  const { members, membersLoaded, focusId, focus, setFocusId, refreshMembers, status } = useApp();
   const [adding, setAdding] = useState(false);
   const d = today();
+  const greeting = d.getHours() < 12 ? "Good morning" : d.getHours() < 18 ? "Good afternoon" : "Good evening";
+  const title = !focus ? "Today" : focus.relation?.toLowerCase() === "me"
+    ? `${greeting}, ${firstName(focus.name)}` : `${possessive(firstName(focus.name))} health`;
 
   return (
     <div
@@ -409,8 +455,10 @@ export function Today() {
       }}
     >
       <section className="today-hero">
-        <p className="today-date">{dayLine(d)}</p>
-        <h1 className="today-line">{lineForToday()}</h1>
+        <div>
+          <p className="today-date">{dayLine(d)}</p>
+          <h1 className="today-line">{title}</h1>
+        </div>
 
         {membersLoaded && members.length === 0 ? (
           <div className="today-nobody">
@@ -420,22 +468,11 @@ export function Today() {
             </Button>
           </div>
         ) : (
-          <AvatarRow members={members} value={focusId} onChange={setFocusId} onAdd={() => setAdding(true)} />
+          <AvatarRow members={members} value={focusId} onChange={setFocusId} onAdd={status.sample ? undefined : () => setAdding(true)} />
         )}
 
-        <AskBox memberId={focusId} />
-
-        <nav className="doors" aria-label="Shortcuts">
-          {DOORS.map((door) => (
-            <a key={door.label} className="door" href={`#${door.to}${door.to.includes("?") ? "&" : "?"}member=${focusId ?? ""}`}>
-              <Icon name={door.icon} size={17} />
-              {door.label}
-            </a>
-          ))}
-        </nav>
       </section>
-
-      {focusId ? <Below memberId={focusId} /> : null}
+      <PersonalToday key={focusId ?? "new"} memberId={focusId} />
 
       <MemberDialog
         open={adding}

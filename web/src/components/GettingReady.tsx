@@ -21,7 +21,7 @@ export function GettingReady({ what, compact }: { what: string; compact?: boolea
   const { status, download, models, refreshModels } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (status.ready) return null;
+  if (status.ready || status.sample) return null;
   const d = download;
   const pct = d ? Math.round(d.progress * 100) : 0;
   const gb = d ? Math.round(d.totalGb) : null;

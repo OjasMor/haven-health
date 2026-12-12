@@ -235,7 +235,7 @@ describe("proposed updates to what Haven already has", () => {
       return undefined;
     });
 
-  it("shows old to new and needs its own tick; Keep all leaves it waiting", async () => {
+  it("shows old to new and needs its own tick, and shows how many still need a check", async () => {
     const calls = setup();
     const { el } = await mount(<AddRecord route={parseHash("#/add/review/i5")} />);
     await settle();
@@ -243,7 +243,7 @@ describe("proposed updates to what Haven already has", () => {
     expect(updates.textContent).toContain("Update it?");
     expect(updates.textContent).toMatch(/Dose:\s*500 mg\s*→\s*to\s*1000 mg/);
     expect(updates.textContent).toContain("Twice a day");
-    await click(button(el, /^Keep all/));
+    await click(button(el, "Keep the rest (1 to check)"));
     const body = calls.find((c) => c.path === "/api/imports/i5/review")!.body as { accept: string[]; checked: string[] };
     expect(body.accept).toEqual(["a"]);
     expect(body.checked).toEqual([]);
@@ -254,7 +254,8 @@ describe("proposed updates to what Haven already has", () => {
     const { el } = await mount(<AddRecord route={parseHash("#/add/review/i5")} />);
     await settle();
     await click(el.querySelector<HTMLInputElement>(".review-updates input[type=checkbox]")!);
-    await click(button(el, /^Keep all/));
+    expect(el.textContent).not.toContain("Leave all out");
+    await click(button(el, "Keep the rest"));
     const body = calls.find((c) => c.path === "/api/imports/i5/review")!.body as { accept: string[]; checked: string[] };
     expect(body.accept.sort()).toEqual(["a", "p1"]);
     expect(body.checked).toEqual(["p1"]);

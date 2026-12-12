@@ -33,7 +33,7 @@ from haven.contracts import (
 from haven.errors import BadRequest, Conflict, HavenError, NotFound
 from haven.events import EventHub
 from haven.importers.base import (
-    BaseImporter, Cancelled, JobContext, NeedsPassword, human_list, jsonable_error,
+    BaseImporter, Cancelled, JobContext, MixedPatients, NeedsPassword, human_list, jsonable_error,
 )
 from haven.importers.common import contradicts, date_words, exact_match, names_agree, same_patient
 from haven.importers.registry import BY_SOURCE, Unit, plan
@@ -407,7 +407,7 @@ class ImportQueueImpl:
 
     def _earlier_unread(self, file_id: str) -> Import | None:
         try:
-            rows = self.vault.list_imports(limit=1000, statuses=["done", "needs_review", "failed"])
+            rows = self.vault.visible_imports(limit=1000, statuses=["done", "needs_review", "failed"])
         except HavenError:
             return None
         for row in rows:
@@ -476,7 +476,7 @@ class ImportQueueImpl:
             first = await self._assign(row, body.member_id)
             batch = self.batches.get(import_id) or getattr(row, "batch_id", None)
             if batch:  # one answer covers the rest of the drop that names the same person
-                waiting = await asyncio.to_thread(self.vault.list_imports, limit=500, statuses=["needs_review"])
+                waiting = await asyncio.to_thread(self.vault.visible_imports, limit=500, statuses=["needs_review"])
                 for other in waiting:
                     if (other.id != import_id and other.needs == "member"
                             and (self.batches.get(other.id) or getattr(other, "batch_id", None)) == batch
@@ -668,12 +668,13 @@ class ImportQueueImpl:
 
         still = self._held_items(row.id)
         if still:
-            if skipped:
+            if skipped or len(still) != len(before):
                 n = len(still)
-                msg = (f"{n} item{'s' if n != 1 else ''} still need{'s' if n == 1 else ''} a closer look. "
+                saved = "Saved your choices. " if len(still) < len(before) else ""
+                msg = (f"{saved}{n} item{'s' if n != 1 else ''} still need{'s' if n == 1 else ''} a closer look. "
                        f"Tick {'it' if n == 1 else 'each one'} to keep {'it' if n == 1 else 'them'}.")
                 row = self.vault.update_import(row.id, ImportUpdate(message=msg))
-            return row  # more to check: the waiting wording stays true
+            return row
         # Finished: describe the whole import (a review may have come in several steps),
         # show the original again, and never read it again (that would bring back what the
         # person left out).
@@ -783,7 +784,13 @@ class ImportQueueImpl:
                 row = await asyncio.to_thread(self.vault.update_import, import_id, ImportUpdate(member_id=decided))
             elif not self._is_confirmed(import_id) and await self._wrong_person(ctx, hint):
                 return
-            await importer.run(ctx)
+            if not await asyncio.to_thread(self._reviewed_copy, ctx):
+                await importer.run(ctx)
+        except MixedPatients as exc:
+            row = await asyncio.to_thread(self.vault.update_import, import_id, ImportUpdate(
+                status="failed", message=exc.message, discard_file=True, needs=None, finished_at=now_iso()))
+            self._publish(row)
+            return
         except NeedsPassword as exc:
             row = await asyncio.to_thread(self.vault.update_import, import_id, ImportUpdate(
                 status="needs_review", needs="password", message=exc.message, progress=0.0))
@@ -809,6 +816,36 @@ class ImportQueueImpl:
         finally:
             self.running.pop(import_id, None)
         await self._finish_ok(ctx)
+
+    def _reviewed_copy(self, ctx: JobContext) -> bool:
+        """Do not propose results a person already left out of this exact file.
+
+        Only reuse a completed review in the same profile. A new file, a
+        pending review, or an explicit request to reinterpret a scan still
+        goes through the reader.
+        """
+        if (not ctx.member_id or not ctx.file_id or ctx.treat_as
+                or ctx.source not in {"pdf", "image", "text"}):
+            return False
+        by_file = getattr(self.vault, "records_for_file", None)
+        if not by_file:
+            return False
+        items = by_file(ctx.file_id, member_id=ctx.member_id)
+        original = next((r for r in items if r.kind in ("document", "imaging")
+                         and r.source == ctx.source and r.reviewed and not r.held
+                         and (r.detail or {}).get("left_out")), None)
+        if not original:
+            return False
+        from haven.importers.common import COUNT_KEYS
+
+        ctx.title = original.title
+        ctx.note = "This copy was already reviewed. Your choices are unchanged."
+        for r in items:
+            if not r.held:
+                key = COUNT_KEYS.get(r.kind, r.kind)
+                ctx.already[key] = ctx.already.get(key, 0) + 1
+                ctx.matched.append(r.id)
+        return True
 
     async def _unlock(self, ctx: JobContext, work: Path) -> BaseImporter | None:
         """Open a password-protected zip with the password the person typed (kept in memory
@@ -849,6 +886,8 @@ class ImportQueueImpl:
                 return _f(p, cancel=ctx.cancel_event)
         try:
             hint = await asyncio.wait_for(asyncio.to_thread(call, path), IDENTIFY_SECONDS)
+        except MixedPatients:
+            raise
         except Exception:  # includes the timeout; the thread finishes on its own
             hint = None
         ctx.check()  # Stop pressed while checking: stop now

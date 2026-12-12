@@ -425,7 +425,7 @@ class LlamaModelManager:
         rc = await proc.wait()
         if proc.stopping or self._closed:
             return
-        proc.close_pipe()
+        await proc.close_pipe()
         for f in (proc.key_file, proc.pid_file):
             with contextlib.suppress(OSError):
                 f.unlink()

@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
+from haven.brain.guard import safe_summary
 from haven.contracts import AnswerCard, Possibility
 
 CARE_ORDER = ["self_care", "routine", "this_week", "today", "now"]
@@ -49,7 +51,10 @@ def _clean_text(value: Any, max_len: int = 400) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     if text.lower() in ("none", "n/a", "na", "nothing", "-", "nothing specific", "none known"):
         return ""
-    return plain(text)[:max_len].replace("—", ",")
+    cleaned = plain(text).replace("—", ",")
+    if not safe_summary(cleaned):
+        return ""
+    return cleaned[:max_len]
 
 
 def _care(value: Any) -> str | None:
@@ -121,9 +126,11 @@ def parse_card(text: str | None, *, floor: str | None = None, call: str = "911",
         return None
     kind = _KIND_SYNONYMS.get(str(data.get("kind", "")).strip().lower(), default_kind)
     care = _care(data.get("care")) or _care(data.get("urgency")) or ("routine" if floor is None else floor)
-    if floor is not None and CARE_ORDER.index(care) < CARE_ORDER.index(floor):
-        care = floor
     reason = _clean_text(data.get("care_reason") or data.get("reason") or "", 300)
+    if floor is not None and CARE_ORDER.index(care) < CARE_ORDER.index(floor):
+        # An explanation for a lower level ("wait for your next visit")
+        # contradicts the action on a card escalated by the safety screen.
+        care, reason = floor, ""
     if not reason:
         reason = {
             "now": "Some of what you describe needs help right away.",
@@ -162,6 +169,8 @@ def parse_card(text: str | None, *, floor: str | None = None, call: str = "911",
         raw = data.get(key) or []
         if isinstance(raw, str):
             raw = [raw]
+        if not isinstance(raw, list):
+            raw = []
         lists[key] = [t for t in (_clean_text(x, 240) for x in raw if x) if t][:6]
     return AnswerCard(
         kind=kind, care=care, care_reason=reason, possibilities=possibilities,
@@ -225,3 +234,17 @@ def more_urgent(a: str | None, b: str | None) -> str | None:
     if b is None:
         return a
     return a if CARE_ORDER.index(a) >= CARE_ORDER.index(b) else b
+
+
+def check_readings(card: AnswerCard, keep: Callable[[str], bool]) -> AnswerCard:
+    """Filter secondary text, never suppress a call number or urgency level."""
+    edits = {k: [s for s in getattr(card, k) if keep(s)] for k in _LISTS}
+    possibilities = []
+    for p in card.possibilities:
+        if keep(p.name):
+            possibilities.append(p.model_copy(update={
+                k: s if keep(s) else "" for k, s in (
+                    ("why_it_fits", p.why_it_fits), ("why_it_may_not", p.why_it_may_not))
+            }))
+    reason = card.care_reason if keep(card.care_reason) else "Check the original results with a clinician."
+    return card.model_copy(update={**edits, "possibilities": possibilities, "care_reason": reason})

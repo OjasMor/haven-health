@@ -8,7 +8,7 @@ DEV_PORT  ?= 8765
 DEV_TOKEN ?= dev
 DEV_VAULT ?= $(CURDIR)/.dev-vault
 
-.PHONY: dev web test serve setup
+.PHONY: dev demo demo-installed web test test-review test-companion test-sample serve setup
 
 setup:
 	cd server && uv sync --all-extras
@@ -23,11 +23,29 @@ dev:
 	trap 'kill $$server $$web 2>/dev/null; wait' INT TERM EXIT; \
 	wait
 
+# Open the random HAVEN_READY link. Control-C removes the sample family.
+demo:
+	cd server && uv run --all-extras haven demo
+
+demo-installed:
+	cd server && uv run --all-extras haven demo --installed
+
 web:
 	cd web && pnpm build
 
 test:
 	cd server && uv run --all-extras pytest -q
+
+# Playwright needs Chromium installed (or PW_CHROMIUM), or PW_WEBKIT=1 for WebKit.
+test-review: web
+	cd server && PYTHONPATH=. uv run --all-extras python ../web/scripts/review.py
+
+test-sample: web
+	bash macos/tests/sample-window.sh
+
+test-companion:
+	cd server && uv run --all-extras python ../companion/glossary.py --check
+	companion/tests.sh --vault
 
 serve:
 	cd server && uv run --all-extras haven serve

@@ -21,9 +21,11 @@ from dataclasses import dataclass
 from typing import Literal, Sequence
 
 from haven.contracts import Member, PatientHint
+from haven.importers.base import MixedPatients
+from haven.importers.identity import PatientCheck
 
 # "confirmed": the person said in Add a record that the page is the selected member's.
-OwnerKind = Literal["match", "confirmed", "family", "other", "unsure", "unnamed"]
+OwnerKind = Literal["match", "confirmed", "family", "other", "unsure", "unnamed", "mixed"]
 
 
 @dataclass
@@ -73,9 +75,14 @@ def same_person(hint: PatientHint, member: Member) -> bool | None:
     if hb and mb:
         if hb != mb:
             return False
-        # Same birth date: the same person unless the page's name plainly is someone else's.
-        if not page or (first and first in page) or (last and last in page):
+        # Twins can share a surname and birthday. Require the given
+        # name when a full name is available, or ask if only initials match.
+        if not page:
             return True
+        if first and first in page:
+            return True if len(names) == 1 or last in page or len(page) == 1 else None
+        if last and last in page:
+            return False if any(len(t) > 1 for t in page - {last}) else None
         return False
     if not page or not names:
         return None
@@ -89,18 +96,25 @@ def same_person(hint: PatientHint, member: Member) -> bool | None:
 def decide(hints: Sequence[PatientHint | None], member: Member | None,
            members: Sequence[Member]) -> PageOwner:
     """Whose page it is, from the patient hints of the attached imports."""
-    hint = next((h for h in hints if h is not None and (h.name or h.birth_date)), None)
-    if hint is None:
+    check = PatientCheck()
+    try:
+        for page in hints:
+            check.observe(page)
+    except MixedPatients:
+        return PageOwner("mixed")
+    hint = check.patient
+    if hint is None or not (hint.name or hint.birth_date):
         return PageOwner("unnamed")
     name = tidy_name(hint.name)
-    if member is not None:
-        verdict = same_person(hint, member)
-        if verdict is True:
-            return PageOwner("match", name=name, member=member, hint=hint)
-    others = [m for m in members if member is None or m.id != member.id]
-    clear = [m for m in others if same_person(hint, m) is True]
-    if len(clear) == 1:
-        return PageOwner("family", name=name, member=clear[0], hint=hint)
+    candidates = {m.id: m for m in members}
+    if member:
+        candidates[member.id] = member
+    clear = [m for m in candidates.values() if same_person(hint, m) is True]
+    if len(clear) > 1:
+        return PageOwner("unsure", name=name, hint=hint)
+    if clear:
+        match = member is not None and clear[0].id == member.id
+        return PageOwner("match" if match else "family", name=name, member=clear[0], hint=hint)
     if member is not None and same_person(hint, member) is None:
         return PageOwner("unsure", name=name, hint=hint)
     return PageOwner("other", name=name, hint=hint)

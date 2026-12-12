@@ -1,4 +1,4 @@
-// The one window: launch view, then the web interface from the local server. Owns the server
+// Each window has its own server, token and in-memory browser store. Owns the server
 // process and every rule about where the web view may go.
 
 import AppKit
@@ -7,6 +7,9 @@ import WebKit
 @MainActor
 final class AppController: NSObject {
     let window: NSWindow
+    let sample: Bool
+    var onClose: (() -> Void)?
+    var onOpenSample: (() -> Void)?
     private let launchView: LaunchView
     private let dragStrip: TitlebarDragView
     private(set) var webView: HavenWebView!
@@ -36,7 +39,8 @@ final class AppController: NSObject {
     private(set) var openedExternally: [String] = []
     var revealed: [String] = []
 
-    override init() {
+    init(sample: Bool = false) {
+        self.sample = sample
         let frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
         window = NSWindow(contentRect: frame,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -45,14 +49,33 @@ final class AppController: NSObject {
         dragStrip = TitlebarDragView(frame: .zero)
         super.init()
         bridge = Bridge(controller: self)
-        webView = HavenWebView.make(bridge: bridge, dataStore: dataStore)
+        webView = HavenWebView.make(bridge: bridge, dataStore: dataStore, sample: sample)
         setUpWindow()
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(protectProfiles(_:)), name: name, object: nil)
+        }
+    }
+
+    /// Send the lock directly to the vault even when WebKit suspends the
+    /// page. The UI also hides cached details and cancels any open transfer.
+    @objc private func protectProfiles(_ notification: Notification) {
+        guard !shuttingDown else { return }
+        bridge.cancelReceive()
+        if let ready, let request = NonceClient.lockProfilesRequest(origin: ready.origin, token: ready.token) {
+            Task { _ = await NonceClient.send(request) }
+        }
+        if pageLoaded {
+            webView.evaluateJavaScript("window.dispatchEvent(new Event('haven:screen-sleep'))",
+                                       completionHandler: nil)
+        }
     }
 
     // MARK: - Window
 
     private func setUpWindow() {
-        window.title = Brand.appName
+        window.title = sample ? "Haven · Sample family" : Brand.appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
@@ -63,7 +86,8 @@ final class AppController: NSObject {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("HavenMainWindow")
+        if sample { window.isRestorable = false }
+        else { window.setFrameAutosaveName("HavenMainWindow") }
 
         let content = NSView(frame: window.contentLayoutRect)
         content.autoresizingMask = [.width, .height]
@@ -100,6 +124,7 @@ final class AppController: NSObject {
     // MARK: - Server lifecycle
 
     func start() {
+        bridge.cancelReceive()
         pageLoaded = false
         ready = nil
         webView.isHidden = true
@@ -115,7 +140,7 @@ final class AppController: NSObject {
         let spec: LaunchSpec
         switch resolveLaunch(env: env, conf: conf, home: AppEnvironment.home,
                              isExecutable: { fm.isExecutableFile(atPath: $0) },
-                             parentPid: getpid()) {
+                             parentPid: getpid(), sample: sample) {
         case .success(let s):
             spec = s
         case .failure(.launcherMissing(let path)):
@@ -159,7 +184,8 @@ final class AppController: NSObject {
             readyTimeout?.invalidate()
             ready = info
             webView.load(URLRequest(url: info.url))
-        case .exited:
+        case .exited(let status):
+            bridge.cancelReceive()
             readyTimeout?.invalidate()
             guard !shuttingDown else { return }
             lastProblemLog = server?.log ?? ""
@@ -168,6 +194,15 @@ final class AppController: NSObject {
             if wasRunning {
                 fail(title: "Haven stopped unexpectedly",
                      message: "Your records are safe. Try again to open Haven where you left off.")
+            } else if status == 81 {
+                fail(title: "Haven couldn’t access its key",
+                     message: "Unlock your login Keychain and allow Haven to use its vault key. Try again when access is available. Haven won’t open your records without encryption.")
+            } else if status == 82 {
+                fail(title: "Haven needs encryption support",
+                     message: "Install Haven again to restore its encryption software. Keep your Haven folder in place so your records stay together.")
+            } else if status == 83 {
+                fail(title: "Haven couldn’t unlock the vault",
+                     message: "Keep the Haven folder intact. Check that you’re using the original Mac account and its login Keychain. If you moved computers, use a Haven backup on a fresh installation.")
             } else {
                 fail(title: "Haven couldn’t start", message: Self.genericMessage)
             }
@@ -201,6 +236,8 @@ final class AppController: NSObject {
     /// Quit: stop the server group, then let the app go.
     func shutdown(_ done: @escaping () -> Void) {
         shuttingDown = true
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        bridge.cancelReceive()
         readyTimeout?.invalidate()
         guard let server, server.isRunning else { done(); return }
         server.stop(grace: 6, then: done)
@@ -477,6 +514,9 @@ final class AppController: NSObject {
 
     private func runSelfTestIfAsked() {
         guard let test = SelfTest.current, !selfTestRan else { return }
+        #if !DEBUG
+        guard !sample else { return }
+        #endif
         selfTestRan = true
         guard let js = try? String(contentsOf: test.script, encoding: .utf8) else { return }
         webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { [weak self] result in
@@ -494,7 +534,7 @@ final class AppController: NSObject {
                 }
                 let data = (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]))
                     ?? Data("{\"error\":\"unserializable\"}".utf8)
-                try? data.write(to: test.output)
+                try? data.write(to: self.sample ? test.output.appendingPathExtension("sample") : test.output)
             }
         }
     }
@@ -595,6 +635,7 @@ extension AppController: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        guard !sample else { completionHandler(nil); return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -655,6 +696,7 @@ extension AppController: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
 // MARK: - Window delegate
 
 extension AppController: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) { onClose?() }
     func windowDidEnterFullScreen(_ notification: Notification) { setFullScreenFlag(true) }
     func windowWillExitFullScreen(_ notification: Notification) { setFullScreenFlag(false) }
 }

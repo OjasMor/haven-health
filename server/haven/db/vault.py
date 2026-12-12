@@ -3,9 +3,8 @@
 Encryption at rest (design §5 privacy 4): when SQLCipher (``sqlcipher3``) and
 ``cryptography`` are installed, the database is a SQLCipher file opened with a random
 256-bit key, and originals and previews are sealed with AES-256-GCM under a subkey of it.
-The key lives in the macOS Keychain for the real vault (``haven.db.keys``). Without those
-libraries, or with ``HAVEN_ENCRYPT=0``, the vault is plain SQLite and ``/api/status`` says
-``encrypted: false``.
+The normal app requires working encryption and a key store. A failed Keychain
+operation must never create a plaintext database or serve a plaintext vault.
 
 A plain vault (from an older build, or one made while the Keychain was unavailable) is
 converted in place the next time it opens with encryption available.
@@ -18,12 +17,16 @@ import os
 from pathlib import Path
 
 from haven import config, db
-from haven.db.keys import FileKeyStore, KeyStore, KeyStoreError, default_key_store
+from haven.db.keys import FileKeyStore, KeyStore, default_key_store, is_default_home
 from haven.db.store import SqliteVault
 
 log = logging.getLogger(__name__)
 
 ENV_ENCRYPT = "HAVEN_ENCRYPT"
+
+
+class EncryptionUnavailable(RuntimeError):
+    """Required encryption libraries are missing. Never downgrade protection."""
 
 
 class VaultKeyMissing(RuntimeError):
@@ -49,8 +52,8 @@ def open_vault(
 ) -> SqliteVault:
     """Open (creating if needed) the vault at ``home``.
 
-    ``encrypted``: None = encrypt when the libraries allow (the app), True = require it,
-    False = plain SQLite. ``test=True`` forces a file key store in the vault folder.
+    Encryption is required unless explicitly disabled for development.
+    ``test=True`` forces a file key store in the vault folder.
     ``key_store`` overrides where the key lives.
     """
     from haven.db import crypto
@@ -58,19 +61,18 @@ def open_vault(
     home = config.ensure_vault_dir(Path(home))
     path = config.db_path(home)
     store: KeyStore = key_store or (FileKeyStore(home / "vault.key") if test else default_key_store(home))
-    can = encryption_available()
-    if encrypted is True and not can:
-        raise RuntimeError("encryption was required but SQLCipher is not installed")
-    want = can if encrypted is None else encrypted
-    if os.environ.get(ENV_ENCRYPT, "").strip() == "0" and encrypted is None:
-        want = False
+    allow_plain = encrypted is False or (
+        encrypted is None and os.environ.get(ENV_ENCRYPT, "").strip() == "0"
+        and (test or not is_default_home(home))
+    )
     exists = path.exists() and path.stat().st_size > 0
+    already_encrypted = exists and not db.is_plain_sqlite(path)
+    if allow_plain and not already_encrypted:
+        return SqliteVault(home)
+    if not encryption_available():
+        raise EncryptionUnavailable("This copy of Haven needs SQLCipher and cryptography to open the vault.")
 
-    if exists and not db.is_plain_sqlite(path):
-        if not can:
-            raise RuntimeError(
-                "This vault is encrypted, and this copy of Haven cannot open encrypted vaults."
-            )
+    if already_encrypted:
         key = store.get()
         if key is None:
             raise VaultKeyMissing(
@@ -79,17 +81,11 @@ def open_vault(
             )
         return _open_encrypted(home, key, store)
 
-    if not want:
-        return SqliteVault(home)
-
-    try:
-        key = store.get()
-        if key is None:
-            key = crypto.new_key()
-            store.set(key)
-    except KeyStoreError:
-        log.exception("vault key store unavailable; staying unencrypted for now")
-        return SqliteVault(home)
+    # Read or persist the key before creating or migrating any database.
+    key = store.get()
+    if key is None:
+        key = crypto.new_key()
+        store.set(key)
 
     if exists:
         _MARKER(home).touch(mode=0o600)  # finish the job on next open if we stop midway

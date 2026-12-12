@@ -85,7 +85,7 @@ describe("asking about a locked profile", () => {
     await act(async () => {
       root.render(
         <AppProvider initialStatus={status}>
-          <Ask route={parseHash("#/ask?member=m_leo&send=1&q=he%20is%20not%20breathing")} />
+          <Ask route={{ ...parseHash("#/ask?member=m_leo"), question: { text: "he is not breathing", send: true, labIds: [] } }} />
         </AppProvider>,
       );
     });

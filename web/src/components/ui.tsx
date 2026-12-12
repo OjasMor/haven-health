@@ -282,7 +282,7 @@ function useEscape(onClose: () => void, active = true) {
 }
 
 /** Keep Tab inside a dialog or sheet, and give focus back where it came from. */
-function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean) {
+export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean) {
   useEffect(() => {
     if (!active) return;
     const before = document.activeElement as HTMLElement | null;

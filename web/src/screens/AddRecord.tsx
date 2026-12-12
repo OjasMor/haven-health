@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { api, previewUrl } from "../api/client";
 import type { FileRef, HealthRecord, Import, RecordPatch } from "../api/types";
 import { useApp } from "../app/state";
+import { LabEntry } from "../components/LabEntry";
 import { AppleHealthStep } from "../components/AppleHealthArt";
 import { Avatar } from "../components/Avatar";
 import { RangeBar } from "../components/Charts";
@@ -16,8 +17,9 @@ import { QuickAddRow, num, unusualValue } from "../components/QuickAdd";
 import { firstName, longDate, plural, possessive, rangeText, relativeDay, present, recordValue, isoDate, today, frequencyWords } from "../lib/format";
 import { whoseRecords as whoseRecordsLabel } from "../components/Attach";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
+import { pictureBox, sourcePage, usePdfPage } from "../lib/page";
 import { navigate, type Route } from "../lib/router";
-import { hasShell, openFilesNative, takeOpenedFiles, type RefusedPath } from "../lib/shell";
+import { chooseSource, hasShell, openFilesNative, supportsSource, takeOpenedFiles, type LocalSource, type RefusedPath } from "../lib/shell";
 
 const SOURCE_ICON: { [k: string]: IconName } = {
   apple_health: "apple",
@@ -73,9 +75,14 @@ export async function nextWaiting(id: string, batch: string | null | undefined):
 export function useImports(pollMs = 3000) {
   const [list, setList] = useState<Import[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const seen = useRef(new Map<string, number>()); // import id -> when we last heard of it
+  const seen = useRef(new Map<string, { at: number }>());
+  const session = useRef<AbortController | null>(null);
+  const generation = useRef(0);
+  const updated = useRef(new Set<string>()); // events arriving during a full refresh
   const merge = useCallback((imp: Import) => {
-    seen.current.set(imp.id, Date.now());
+    if (!imp?.id || !session.current || session.current.signal.aborted) return;
+    seen.current.set(imp.id, { at: Date.now() });
+    updated.current.add(imp.id);
     setList((l) => {
       const cur = l ?? [];
       const i = cur.findIndex((x) => x.id === imp.id);
@@ -86,25 +93,47 @@ export function useImports(pollMs = 3000) {
     });
   }, []);
   const reload = useCallback(() => {
+    const signal = session.current?.signal;
+    if (!signal || signal.aborted) return;
+    const request = ++generation.current;
+    updated.current.clear();
     api
-      .imports()
-      .then((l) => {
-        const t = Date.now();
-        l.forEach((x) => seen.current.set(x.id, t));
-        setList(l);
+      .imports(signal)
+      .then((rows) => {
+        if (signal.aborted || request !== generation.current) return;
+        // A progress event can be newer than this fetch, even if the
+        // response arrives last. Keep that row and refresh the others.
+        const newer = new Set(updated.current);
+        const at = Date.now();
+        seen.current.clear();
+        for (const id of newer) seen.current.set(id, { at });
+        for (const row of rows) if (!newer.has(row.id)) seen.current.set(row.id, { at });
+        setList((current) => {
+          const fresh = new Map(current?.filter((x) => newer.has(x.id)).map((x) => [x.id, x]));
+          const loaded = rows.map((row) => {
+            const replacement = fresh.get(row.id);
+            fresh.delete(row.id);
+            return replacement ?? row;
+          });
+          return [...fresh.values(), ...loaded];
+        });
         setError(null);
       })
-      .catch((e) => setError(errorWords(toApiError(e))));
+      .catch((e) => {
+        if (!signal.aborted && request === generation.current) setError(errorWords(toApiError(e)));
+      });
   }, []);
   useEffect(() => {
-    reload();
     const ctrl = new AbortController();
+    session.current = ctrl;
+    reload();
     let stopped = false;
     (async () => {
       while (!stopped) {
         try {
           let first = true;
           for await (const ev of api.importEvents(ctrl.signal)) {
+            if (stopped) break;
             if (first) {
               first = false;
               reload(); // anything that happened while we were not listening
@@ -124,6 +153,7 @@ export function useImports(pollMs = 3000) {
     return () => {
       stopped = true;
       ctrl.abort();
+      session.current = null;
       window.removeEventListener("haven:imports-added", onAdded);
     };
   }, [reload, merge]);
@@ -133,9 +163,16 @@ export function useImports(pollMs = 3000) {
       const now = Date.now();
       for (const imp of list ?? []) {
         if (!TRANSIENT.has(imp.status) || imp.needs) continue;
-        if (now - (seen.current.get(imp.id) ?? 0) < pollMs) continue;
-        seen.current.set(imp.id, now);
-        api.import(imp.id).then(merge, () => {});
+        if (now - (seen.current.get(imp.id)?.at ?? 0) < pollMs) continue;
+        const signal = session.current?.signal;
+        if (!signal || signal.aborted) return;
+        const ticket = { at: now };
+        const request = generation.current;
+        seen.current.set(imp.id, ticket);
+        api.import(imp.id, signal).then((row) => {
+          if (!signal.aborted && request === generation.current &&
+              seen.current.get(imp.id) === ticket && row?.id === imp.id) merge(row);
+        }, () => {});
       }
     }, Math.max(500, pollMs / 3));
     return () => clearInterval(t);
@@ -822,10 +859,10 @@ export function DropZone({
         <span className="dropzone-icon" aria-hidden="true">
           <Icon name="upload" size={26} />
         </span>
-        <p className="dropzone-title">{over ? "Let go to add" : "Drop anything here"}</p>
+        <p className="dropzone-title">{over ? "Let go to add" : "Drop a report or export here"}</p>
         <p className="dropzone-sub">
-          Haven works out whether it is a lab result, a prescription, a scan, a letter or a vaccine card, and files it for the right person.
-          {hasShell() ? " Folders and zips too." : " Zips too; for a folder, like an imaging CD, use the Haven Mac app."}
+          Add PDFs, photos, lab spreadsheets, HL7 reports, portal downloads or Apple Health exports.
+          {hasShell() ? " You can also add folders and ZIP files." : " ZIP files work here too. Use the Mac app for folders and imaging CDs."}
         </p>
         <Button variant="primary" onClick={choose} busy={busy}>
           Choose files
@@ -878,6 +915,12 @@ function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => vo
             <strong>You end up with</strong>
             {guide.gets}
           </p>
+          {guide.id === "lab-csv" && (
+            <div className="csv-example">
+              <strong>Example with fictional data</strong>
+              <pre tabIndex={0} aria-label="CSV example">{"Test,Result,Units,Date,Range,Flag,Lab\nFerritin,38,ng/mL,2026-01-04,15-150,N,Example Lab"}</pre>
+            </div>
+          )}
           <ol className={`guide-steps${guide.illustrated ? " is-illustrated" : ""}`}>
             {guide.steps.map((s, i) => (
               <li key={i}>
@@ -1056,6 +1099,7 @@ function ReviewItem({
   picture,
   selected,
   onSelect,
+  onOpenLine,
   draft,
   times,
 }: {
@@ -1070,6 +1114,7 @@ function ReviewItem({
   picture?: boolean;
   selected?: boolean;
   onSelect?: () => void;
+  onOpenLine?: () => void;
 }) {
   const [fixing, setFixing] = useState(false);
   const [title, setTitle] = useState(r.title);
@@ -1091,7 +1136,8 @@ function ReviewItem({
   const numeric = r.value_num != null || (measured && !r.value_text);
   const save = async () => {
     setError(null);
-    const n = num(value);
+    // Editing the date of "1,300" must not guess what the comma meant.
+    const n = (r.detail?.csv_row || r.detail?.hl7_line) && r.value_text === value ? null : num(value);
     // The same care as adding by hand (QA: empty, future, upside-down and impossible values).
     if (measured && !value.trim()) return setError("Add the value, as it is on the page.");
     if (numeric && value.trim() && n === null) return setError("The value should be a number, as on the page.");
@@ -1111,10 +1157,16 @@ function ReviewItem({
         value_num: value.trim() && n !== null ? n : null,
         value_text: value.trim() && n === null ? value.trim() : null,
         unit: unit || null,
-        occurred_at: date || null,
+        occurred_at: date && date === r.occurred_at?.slice(0, 10) ? r.occurred_at : date || null,
         ref_low: lo,
         ref_high: hi,
       };
+      if (lo !== (r.ref_low ?? null) || hi !== (r.ref_high ?? null)) patch.ref_text = null;
+      if (measured && patch.title !== r.title && r.code) {
+        // The original code can point to a different test than the correction.
+        patch.code = null;
+        patch.code_system = null;
+      }
       if (r.kind === "medication") {
         patch.detail = { ...r.detail, dose: dose.trim() || null, frequency: often.trim() || null };
         if (taking) {
@@ -1135,6 +1187,8 @@ function ReviewItem({
   };
   const tags = (
     <>
+      {r.detail?.column === "previous" && <span className="tag tag-quiet review-stopped">Earlier result</span>}
+      {r.detail?.column === "current" && <span className="tag tag-quiet review-stopped">Current result</span>}
       {r.kind === "allergy" ? <span className="tag tag-discuss review-stopped">Allergy</span> : null}
       {r.detail?.change === "new" ? <span className="tag tag-quiet review-stopped">New</span> : r.detail?.change === "changed" ? <span className="tag tag-quiet review-stopped">Changed</span> : null}
       {r.kind === "condition" && r.detail?.certainty === "history" ? <span className="tag tag-quiet review-stopped">In the past</span> : null}
@@ -1340,6 +1394,24 @@ function ReviewItem({
             <span className="soft small">
               {[r.occurred_at ? longDate(r.occurred_at) : null, rangeWithBand(r) ? `usual ${rangeWithBand(r)}` : null].filter(Boolean).join(", ")}
             </span>
+            {r.detail?.column === "previous" && (
+              <span className="csv-source small">
+                <Icon name="document" size={15} />
+                {[`Previous column “${r.detail.printed_result}”`, `Date “${r.detail.printed_date}”`].join(" · ")}
+              </span>
+            )}
+            {onOpenLine && <button type="button" className="trend-link" onClick={onOpenLine}>
+              Compare with page {sourcePage(r)} <Icon name="zoomIn" size={15} />
+            </button>}
+            {(r.detail?.csv_row != null || r.detail?.hl7_line != null) && (
+              <span className="csv-source small">
+                <Icon name="document" size={15} />
+                {[r.detail.hl7_line ? `HL7 line ${r.detail.hl7_line}` : `Row ${r.detail.csv_row}`, r.provider,
+                  `Result “${r.detail.printed_result}”`,
+                  r.detail.printed_flag && `Flag “${r.detail.printed_flag}”`, r.ref_text && `Range “${r.ref_text}”`,
+                  r.code && `LOINC ${r.code}`].filter(Boolean).join(" · ")}
+              </span>
+            )}
             {r.value_num != null && (r.ref_low != null || r.ref_high != null) ? <RangeBar value={r.value_num} low={r.ref_low} high={r.ref_high} flag={r.flag} unit={r.unit} /> : null}
             {proposalChanges(r) ? <ProposalLines r={r} /> : null}
             {flagged ? (
@@ -1395,7 +1467,9 @@ export function Review({ id }: { id: string }) {
     etag.current = t.etag;
     return t.imp;
   }, [id]);
-  const recs = useResource<HealthRecord[]>(async (s) => (await api.records({ import_id: id, reviewed: false, limit: 200 }, s)).items, [id]);
+  // Review a bounded page at a time. Saving it makes the next undecided
+  // items the new first page. Never label a page action as file-wide.
+  const recs = useResource((s) => api.records({ import_id: id, reviewed: false, limit: 200 }, s), [id]);
   // Whether the original has a picture to show (an XML or a zip has none: no empty frame).
   const fileId = imp.data?.file_id ?? null;
   const info = useResource<FileRef | null>(async (s) => (fileId ? api.fileInfo(fileId, s).catch(() => null) : null), [fileId]);
@@ -1409,7 +1483,11 @@ export function Review({ id }: { id: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [liveImp, setLiveImp] = useState<Import | null>(null);
-  useEffect(() => setItems(checkable(recs.data ?? [])), [recs.data]);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    setItems(checkable(recs.data?.items ?? []));
+    setMore(!!recs.data?.next_cursor);
+  }, [recs.data]);
   useEffect(() => {
     if (imp.data) setWho(imp.data.member_id ?? "");
   }, [imp.data]);
@@ -1421,7 +1499,9 @@ export function Review({ id }: { id: string }) {
     const i2 = t2.imp;
     setLiveImp(i2);
     setItems(checkable(r2.items));
+    setMore(!!r2.next_cursor);
     setDecisions({});
+    setSelected(null);
   }, [id]);
 
   // While Haven is still reading the picture carefully, watch for the careful read and load it
@@ -1462,8 +1542,9 @@ export function Review({ id }: { id: string }) {
       conflicts.current = 0;
       if (after.status === "needs_review") {
         // Some flagged items are still unticked: the server says so; they stay on screen.
-        setStill(after.message ?? "Some items still need a closer look. Tick each one to keep it.");
-        await refresh().catch(() => {});
+        await refresh();
+        setStill(more ? "Saved this group. Check the remaining items below." :
+          after.message ?? "Some items still need a closer look. Tick each one to keep it.");
         return;
       }
       toast(after.message || `${plural(accept.length, "item")} added${reject.length ? `, ${reject.length} left out` : ""}`);
@@ -1512,9 +1593,13 @@ export function Review({ id }: { id: string }) {
   const picture = isPictureImport(i, items);
   const ticked = items.filter((r) => decisions[r.id] === "accept").length;
   const selectedRec = items.find((r) => r.id === selected) ?? null;
+  const linked = selectedRec?.file_id && selectedRec.file_id !== i.file_id ? null : selectedRec;
+  const picturePage = i.source === "pdf" ? sourcePage(linked) ?? 1 : 1;
   // The same item many times over (one summary per visit in a portal download): one row with a
   // count, decided together (owner: "not about to check several rows of this").
-  const sameKey = (r: HealthRecord) => [r.kind, r.title.trim().toLowerCase(), r.value_num ?? "", r.value_text ?? "", r.unit ?? ""].join("|");
+  // Equal measurements on different reports, dates or rows can have
+  // different provenance and ranges. Each gets an independent choice.
+  const sameKey = (r: HealthRecord) => r.kind === "lab" || r.kind === "vital" ? r.id : [r.kind, r.title.trim().toLowerCase(), r.value_num ?? "", r.value_text ?? "", r.unit ?? ""].join("|");
   const plainGroups: HealthRecord[][] = [];
   {
     const by = new Map<string, HealthRecord[]>();
@@ -1533,6 +1618,8 @@ export function Review({ id }: { id: string }) {
       picture={picture}
       selected={selected === r.id}
       onSelect={() => setSelected(r.id)}
+      onOpenLine={!picture && i.source === "pdf" && i.file_id && i.file_id === r.file_id && sourcePage(r)
+        ? () => { setSelected(r.id); setViewer(true); } : undefined}
       // First-glance items can't be kept while the careful read runs (import "reading"); if that
       // read cannot happen they come back tickable, each with a review_reason (importers).
       draft={careful}
@@ -1584,10 +1671,12 @@ export function Review({ id }: { id: string }) {
               <ReviewPicture
                 fileId={i.file_id}
                 onOpen={() => setViewer(true)}
-                evidence={selectedRec ? present(selectedRec.detail?.evidence) : null}
+                key={`${i.file_id}-${picturePage}`}
+                number={picturePage}
+                evidence={linked ? present(linked.detail?.evidence) : null}
                 itemName={selectedRec?.title ?? null}
                 anyEvidence={items.some((r) => present(r.detail?.evidence))}
-                box={pictureBox(selectedRec)}
+                box={pictureBox(linked, picturePage)}
               />
             ) : info.data?.has_preview ? (
               <button type="button" className="review-doc" onClick={() => setViewer(true)} aria-label="Open the original document">
@@ -1628,6 +1717,9 @@ export function Review({ id }: { id: string }) {
               // What the importer found, said up front (e.g. a photo of a report already added).
               <Notice tone="calm" icon="info">{i.message}</Notice>
             ) : null}
+            {more && <Notice tone="calm" icon="info">
+              This is a large file. Review up to 200 items at a time. After you save this group, Haven shows what’s left.
+            </Notice>}
             {flagged.length ? (
               <section className="review-flagged" aria-label="Need a closer look">
                 <h2 className="group-title">
@@ -1636,7 +1728,9 @@ export function Review({ id }: { id: string }) {
                 <p className="soft small">
                   {picture
                     ? "Each one is kept only if you tick it yourself."
-                    : 'Each one is kept only if you tick it. "Keep the rest" leaves out any you have not ticked.'}
+                    : plainItems.length
+                      ? 'Tick each one to keep it. “Keep the rest” saves your choices and the unflagged items. Unchecked items here stay in review.'
+                      : "Tick each one to keep it. Choose Leave out for any you don’t want."}
                 </p>
                 <ul>{flagged.map((r) => item(r, true))}</ul>
               </section>
@@ -1703,27 +1797,27 @@ export function Review({ id }: { id: string }) {
                 </p>
                 <div className="review-foot">
                   <span className="soft small">{decided ? `${decided} of ${items.length} decided` : "Nothing is added until you say so."}</span>
-                  <Button variant="quiet" onClick={() => finish("reject")} disabled={careful} busy={busy}>
-                    Leave all out
-                  </Button>
-                  <Button onClick={() => finish()} disabled={!decided || !who || careful} busy={busy}>
+                  {!ticked && <Button variant="quiet" onClick={() => finish("reject")} disabled={careful} busy={busy}>
+                    {more ? "Leave this group out" : "Leave all out"}
+                  </Button>}
+                  <Button variant={plainItems.length ? undefined : "primary"} onClick={() => finish()} disabled={!decided || !who || careful} busy={busy}>
                     Save my choices
                   </Button>
-                  <Button variant="primary" onClick={() => finish("accept")} disabled={!who || careful} busy={busy}>
-                    {flagged.length
+                  {plainItems.length > 0 && <Button variant="primary" onClick={() => finish("accept")} disabled={!who || careful} busy={busy}>
+                    {flagged.length || proposals.length
                       ? (() => {
-                          const open = flagged.filter((r) => !decisions[r.id]).length;
+                          const open = [...flagged, ...proposals].filter((r) => !decisions[r.id]).length;
                           return open ? `Keep the rest (${open} to check)` : "Keep the rest";
                         })()
-                      : `Keep all${Object.values(decisions).includes("reject") ? " the rest" : ""}`}
-                  </Button>
+                      : more ? "Keep this group" : `Keep all${Object.values(decisions).includes("reject") ? " the rest" : ""}`}
+                  </Button>}
                 </div>
               </>
             )}
           </div>
         </div>
       )}
-      {viewer && i.file_id ? <DocumentViewer fileId={i.file_id} name={i.label ?? "Document"} onClose={() => setViewer(false)} /> : null}
+      {viewer && i.file_id ? <DocumentViewer fileId={i.file_id} record={linked} name={i.label ?? "Document"} onClose={() => setViewer(false)} /> : null}
     </div>
   );
 }
@@ -1888,18 +1982,11 @@ export function isPictureImport(i: Import, items: HealthRecord[]): boolean {
   return items.some((r) => r.detail?.ocr === true || r.detail?.read_from === "picture");
 }
 
-/** The picture beside the items: zoom, turned the way Haven read it, and the selected line's words. */
-/** Where an item was read on the page: [x, y, w, h] as fractions of the upright page. */
-export function pictureBox(r: HealthRecord | null): [number, number, number, number] | null {
-  const b = r?.detail?.box;
-  const page = r?.detail?.page;
-  if (!Array.isArray(b) || b.length !== 4 || !b.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
-  if (typeof page === "number" && page !== 0) return null; // the preview shows the first page
-  return b as [number, number, number, number];
-}
+export { pictureBox } from "../lib/page";
 
 function ReviewPicture({
   fileId,
+  number,
   onOpen,
   evidence,
   itemName,
@@ -1908,6 +1995,7 @@ function ReviewPicture({
 }: {
   fileId: string;
   onOpen: () => void;
+  number: number;
   evidence: string | null;
   itemName: string | null;
   anyEvidence: boolean;
@@ -1916,6 +2004,8 @@ function ReviewPicture({
 }) {
   const [zoom, setZoom] = useState(1);
   const [failed, setFailed] = useState(false);
+  const pdf = usePdfPage(number > 1 ? fileId : null, number);
+  const url = number > 1 ? pdf.url : previewUrl(fileId);
   const [hidden, setHidden] = useState(false); // narrow windows: the picture can be folded away
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -1929,11 +2019,11 @@ function ReviewPicture({
   useEffect(() => {
     const f = frame.current;
     const pg = page.current;
-    if (!box || !f || !pg) return;
+    if (!box || !f || !pg || !aspect) return;
     const left = box[0] * pg.clientWidth - f.clientWidth / 4;
     const top = box[1] * pg.clientHeight - f.clientHeight / 3;
     f.scrollTo({ left: Math.max(0, left), top: Math.max(0, top), behavior: "smooth" });
-  }, [box, zoom]);
+  }, [box, zoom, aspect]);
   return (
     <div className={`review-picture${hidden ? " is-hidden" : ""}`}>
       <button type="button" className="review-picture-toggle link-quiet" aria-expanded={!hidden} onClick={() => setHidden((h) => !h)}>
@@ -1941,15 +2031,15 @@ function ReviewPicture({
         {hidden ? "Show the picture" : "Hide the picture"}
       </button>
       <div className="review-picture-frame" ref={frame}>
-        {failed ? (
+        {pdf.loading ? <div role="status" className="review-picture-missing">Opening page {number}…</div> : failed || pdf.error ? (
           <div className="review-picture-missing">
             <Icon name="photo" size={28} />
-            <p>The picture could not be shown here.</p>
+            <p>{pdf.error?.code === "needs_password" ? "Open full size to enter the PDF password." : "The picture could not be shown here."}</p>
           </div>
         ) : (
           <div className="review-picture-page" ref={page} style={{ width: `${zoom * 100}%`, aspectRatio: aspect ?? undefined }}>
             <img
-              src={previewUrl(fileId)}
+              src={url}
               alt="The picture Haven read"
               onError={() => setFailed(true)}
               onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
@@ -1968,6 +2058,7 @@ function ReviewPicture({
         <IconButton icon="zoomOut" label="Zoom out" onClick={() => setZoom((z) => Math.max(1, z / 1.25))} />
         <span className="num soft small">{Math.round(zoom * 100)}%</span>
         <IconButton icon="zoomIn" label="Zoom in" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} />
+        {number > 1 && url ? <span className="soft small">Page {number}</span> : null}
         <Button size="sm" variant="quiet" icon="fit" onClick={onOpen}>
           Full size
         </Button>
@@ -1978,7 +2069,7 @@ function ReviewPicture({
           {itemName && evidence ? (
             <>
               <strong>{itemName}</strong> was read from: <q>{evidence}</q>
-              {box ? <span className="soft"> (marked on the picture)</span> : null}
+              {box && aspect && url && !failed ? <span className="soft"> (marked on the picture)</span> : null}
             </>
           ) : (
             <span className="soft">Select a line to see the words Haven read it from.</span>
@@ -2061,19 +2152,78 @@ function WaitingFiles({ memberId }: { memberId: string | null }) {
 }
 
 export function AddRecord({ route }: { route: Route }) {
-  if (route.path[1] === "review" && route.path[2]) return <Review id={route.path[2]} />;
+  if (route.path[1] === "review" && route.path[2]) return <Review key={route.path[2]} id={route.path[2]} />;
   // Only a person chosen on purpose: otherwise Haven works it out from the file and asks
   // when it cannot (QA: a file naming someone else landed on "me" silently).
-  return <AddRecordPage initial={route.query.get("member")} />;
+  const member = route.query.get("member");
+  return <AddRecordPage key={member} initial={member} />;
+}
+
+const localSources = [
+  { id: "receiveHealth", icon: "iphone", title: "From Haven on iPhone", action: "Receive from iPhone",
+    info: "Scan a paper report or bring over Apple Health readings on the same Wi-Fi. Review them here before saving." },
+  { id: "reportFolder", icon: "records", title: "Incoming reports", action: "Check a folder",
+    info: "See new files as they arrive in a local folder. Choose which to add. Closing the window stops the checks." },
+] as const;
+
+function LocalConnections({ memberId }: { memberId: string | null }) {
+  const { members, dataChanged, toast } = useApp();
+  const [busy, setBusy] = useState<LocalSource | null>(null);
+  const member = members.find((m) => m.id === memberId) ?? (members.length === 1 ? members[0] : undefined);
+  const locked = member?.locked && !member.unlocked;
+  const sources = localSources.filter((source) => supportsSource(source.id));
+  if (!sources.length || !members.length) return null;
+
+  const connect = async (source: LocalSource) => {
+    if (!member || locked || busy) return;
+    setBusy(source);
+    try {
+      const { message, error } = await chooseSource(source, member.id);
+      if (error) toast(error);
+      if (message) {
+        dataChanged();
+        window.dispatchEvent(new Event("haven:imports-added"));
+        toast(message);
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="local-connections" aria-label="Local connections">
+      <div className="connection-head">
+        <Icon name="lock" size={16} />
+        {locked ? <span>Unlock {member?.name}’s profile first.</span> :
+          member ? <span>Private connections for <strong>{member.name}</strong></span> :
+          <button type="button" onClick={() => document.getElementById("drop-who")?.focus()}>
+            Choose a person above to use a private connection
+          </button>}
+      </div>
+      <div className="connection-options">
+        {sources.map((source) => (
+          <div className="connection" key={source.id}>
+            <h2 className="group-title"><Icon name={source.icon} size={22} /> {source.title}</h2>
+            <p>{source.info}</p>
+            <Button onClick={() => connect(source.id)} busy={busy === source.id}
+              disabled={!member || locked || !!busy}>{source.action}</Button>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function AddRecordPage({ initial }: { initial: string | null }) {
+  const { members } = useApp();
   const [memberId, setMemberId] = useState<string | null>(initial);
   return (
     <div className="page add-record">
-      <PageHeader title="Add a record">Everything you add is read on this Mac and stays here.</PageHeader>
+      <PageHeader title="Add a record" actions={members.length ? <LabEntry memberId={memberId} label="Type or paste lab results" /> : null}>
+        Bring in a file or enter results by hand. Haven reads them on this Mac.
+      </PageHeader>
       <WaitingFiles memberId={memberId} />
       <DropZone memberId={initial} onMemberChange={setMemberId} />
+      <LocalConnections memberId={memberId} />
       <ImportList defaultMember={memberId} />
       <QuickAddRow memberId={memberId} />
       <SourceGuides />

@@ -7,12 +7,14 @@ import { Frame } from "./app/Frame";
 import { AppProvider, useApp } from "./app/state";
 import { Button } from "./components/ui";
 import { useRoute } from "./lib/router";
+import { usePrivacyVersion } from "./lib/privacy";
 import { AddRecord } from "./screens/AddRecord";
 import { Ask } from "./screens/Ask";
 import { Family } from "./screens/Family";
 import { Health } from "./screens/Health";
 import { Medicines } from "./screens/Medicines";
 import { Records } from "./screens/Records";
+import { Sample } from "./screens/Sample";
 import { SettingsScreen } from "./screens/Settings";
 import { Today } from "./screens/Today";
 import { Visits } from "./screens/Visits";
@@ -20,6 +22,9 @@ import { Welcome } from "./screens/Welcome";
 import "./styles/app.css";
 import "./styles/components.css";
 import "./styles/screens.css";
+import "./styles/labs.css";
+import "./styles/history.css";
+import "./styles/compact.css";
 
 export const APP_NAME = "Haven";
 export const WORDMARK = "haven.";
@@ -29,12 +34,17 @@ type Boot = { kind: "loading" } | { kind: "ok"; status: Status } | { kind: "erro
 
 function Screens() {
   const route = useRoute();
-  const { settings, dataVersion } = useApp();
-  const section = route.path[0] ?? "today";
+  const { settings, dataVersion, status } = useApp();
+  const requested = route.path[0];
+  const section = status.sample && (!requested || requested === "add" || requested === "settings" || (requested === "ask" && !status.ready))
+    ? "sample" : requested ?? "today";
   let screen;
   switch (section) {
+    case "sample":
+      screen = status.sample ? <Sample /> : <Today />;
+      break;
     case "ask":
-      screen = <Ask route={route} />;
+      screen = <Ask key={route.askSession ?? 0} route={route} />;
       break;
     case "family":
       screen = <Family route={route} />;
@@ -121,5 +131,6 @@ function Gate() {
 }
 
 export function App() {
-  return <Gate />;
+  const privacyVersion = usePrivacyVersion();
+  return <Gate key={privacyVersion} />;
 }

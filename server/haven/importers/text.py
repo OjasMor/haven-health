@@ -14,13 +14,13 @@ import re
 from pathlib import Path
 
 from haven.contracts import ModelClient, PatientHint
-from haven.importers import labtext, tagging
+from haven.importers import hl7, labcsv, labtext, tagging
 from haven.importers.base import BaseImporter, ImportProblem, JobContext, commit_drafts
 from haven.importers.common import Draft, clean_text, who
 from haven.importers.pdf import carry_over
 
 MAX_TEXT = 20 * 1024**2
-TEXT_EXT = (".txt", ".md", ".markdown", ".text", ".rtf", ".csv", ".log", ".note")
+TEXT_EXT = (".txt", ".md", ".markdown", ".text", ".rtf", *labcsv.EXTENSIONS, ".log", ".note")
 
 
 def decode(data: bytes) -> str | None:
@@ -53,6 +53,8 @@ class TextImporter(BaseImporter):
                 head = f.read(4096)
         except OSError:
             return 0.0
+        if hl7.matches(path, head):
+            return 0.95
         if not head.strip() or b"\x00" in head:
             return 0.0
         h = head.lstrip()
@@ -67,11 +69,25 @@ class TextImporter(BaseImporter):
         return 0.3
 
     def identify(self, path: Path) -> PatientHint | None:
+        if hl7.matches(path):
+            return hl7.read(path).patient
+        if path.suffix.lower() in labcsv.EXTENSIONS:
+            if path.stat().st_size > labcsv.MAX_BYTES:
+                return None
+            table = labcsv.parse(decode(path.read_bytes()) or "")
+            return table.patient if table else None
         text = docx_text(path) if _is_docx(path) else (decode(path.read_bytes()[:200_000]) or "")
         return labtext.patient_hint(labtext.parse_report(text[:20_000]))
 
     async def run(self, ctx: JobContext) -> None:
+        if hl7.matches(ctx.path):
+            table = await asyncio.to_thread(hl7.read, ctx.path)
+            await asyncio.to_thread(labcsv.stage, ctx, table, hl7=True)
+            return
         is_word = _is_docx(ctx.path)
+        is_table = ctx.path.suffix.lower() in labcsv.EXTENSIONS
+        if is_table and ctx.path.stat().st_size > labcsv.MAX_BYTES:
+            raise ImportProblem("Split this table into files under 4 MB with up to 1,000 results each.")
         if ctx.path.stat().st_size > MAX_TEXT and not is_word:
             raise ImportProblem("This text file is too large to add as a note.")
         if is_word:
@@ -80,9 +96,15 @@ class TextImporter(BaseImporter):
             text = decode(ctx.path.read_bytes())
             if text is None:
                 raise ImportProblem("Haven could not read this file. It does not look like text.")
-        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = text.strip("\n ") if is_table else text.strip()
         if not text:
             raise ImportProblem("This file is empty.")
+        if is_table:
+            table = await asyncio.to_thread(labcsv.parse, text)
+            if table:
+                await asyncio.to_thread(labcsv.stage, ctx, table)
+                return
         if ctx.path.suffix.lower() == ".rtf" or text.startswith("{\\rtf"):
             text = _rtf_to_text(text)
         parsed = labtext.parse_report(text)
@@ -119,6 +141,8 @@ class TextImporter(BaseImporter):
                 drafts[0].summary = labtext.summary_line(parsed, drafts[1:])
             drafts += tagged
             if any(d.held for d in drafts[1:]):
+                if any(d.held and d.kind == "lab" for d in drafts[1:]):
+                    ctx.review = True
                 drafts[0].held = True  # the document waits with the items read from it
             commit_drafts(ctx, drafts, file_id=ctx.file_id)
             ctx.title = title if not is_word else f"Letter: {title}"
@@ -129,6 +153,9 @@ class TextImporter(BaseImporter):
     async def read_with_model(self, ctx: JobContext, client: ModelClient) -> bool:
         from haven.importers import clerk
 
+        # The queue passes a display label here. Only the first pass has
+        # a source path. The clerk checks the stored pending marker, which
+        # structured HL7 and spreadsheet imports never set.
         return await clerk.read_document(ctx, client)
 
 

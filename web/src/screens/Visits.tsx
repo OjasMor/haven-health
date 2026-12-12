@@ -378,8 +378,10 @@ function VisitDetail({ id, route }: { id: string; route: Route }) {
           setStreamText(text);
         } else if (ev.event === "error") {
           setError(ev.data.message);
+          return;
         }
       }
+      if (ac.signal.aborted) return;
       const fresh = (await api.visit(visit.id)) as V;
       setVisit({ ...fresh, brief_md: fresh.brief_md ?? text });
     } catch (e) {

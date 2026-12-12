@@ -100,6 +100,13 @@ public enum ExternalLinks {
             "https://www.apache.org/licenses/LICENSE-2.0",
             "https://opensource.org/license/mit",
             "https://openfontlicense.org",
+            "https://www.niddk.nih.gov/health-information/kidney-disease/keeping-kidneys-safe",
+            "https://sps.nhs.uk/articles/advising-on-missed-or-delayed-doses-of-medicines",
+            "https://www.nhs.uk/conditions/oedema",
+            "https://www.nhs.uk/medicines/ferrous-sulfate/how-and-when-to-take-ferrous-sulfate",
+            "https://www.nhs.uk/symptoms/fever-in-children",
+            "https://www.nhs.uk/pregnancy/common-symptoms/vomiting-and-morning-sickness",
+            "https://www.cdc.gov/hearher/maternal-warning-signs/index.html",
         ]
         set.insert(repository)
         set.insert(repository + "/blob/main/README.md")

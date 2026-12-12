@@ -32,54 +32,31 @@ class PageRead:
     # "found" | "none" | "failed" | None (not asked yet).
     model_status: str | None = None
     model_hint: PatientHint | None = None
+    failed: bool = False
+    preview: bytes | None = field(default=None, repr=False)
 
 
 def read_picture(data: bytes, name: str = "page.jpg") -> PageRead:
-    """Importers' fast pass (``who_is_on``: text reader, page turned upright, labelled-name
-    rules) for who the page names and whether it is a page at all; then, for a page, the
-    result rows to list. Never raises: a picture Haven cannot read has no document text."""
+    """Decode, orient and check the picture once. An unreadable upload and
+    a non-document photo must not take the same route through chat."""
+    from haven.importers import image, labtext
+
     try:
-        from haven.importers.image import who_is_on
-
-        hint, has_text = who_is_on(data)
-    except Exception:
-        log.exception("could not read the attached picture's text")
-        return PageRead()
-    if not has_text:
-        return PageRead()
-    text, rows = _text_and_rows(data, name)
-    return PageRead(hint=hint, has_text=True, text=text, rows=rows)
-
-
-def _text_and_rows(data: bytes, name: str) -> tuple[str, list]:
-    """The page's words and result rows, best effort (for listing what someone else's page
-    shows); empty when the text reader cannot give them."""
-    try:
-        from haven.importers import image, labtext, ocr
-
-        if not ocr.available():
-            return "", []
-        with tempfile.TemporaryDirectory(prefix="haven-pic-") as wd:
-            src = Path(wd) / (Path(name).name or "page.jpg")
-            src.write_bytes(data)
-            # Decoded, flattened and turned upright exactly as importers' who_is_on does
-            # (HEIC, EXIF rotation, a page photographed sideways or upside down).
-            img = image.load_image(src, Path(wd))
-            res = ocr.recognise(ocr.flatten_page(img))
-            quarter = round(res.text_angle / 90) * 90 % 360
-            if quarter:
-                r2 = ocr.recognise(ocr.flatten_page(img.rotate(-quarter, expand=True)))
-                if len(r2.lines) >= len(res.lines) and r2.chars >= 0.8 * res.chars:
-                    res = r2
-        text = res.text
+        with tempfile.TemporaryDirectory(prefix="haven-pic-") as folder:
+            path = Path(folder) / "picture"
+            path.write_bytes(data)
+            original = image.load_image(path, Path(folder))
+            upright, patient, text = image.inspect_page(original)
+            # Always send a decodable image. Keep only this turn's copy.
+            png = image.preview_png(upright)
         try:
-            rows = labtext.parse_rows(text)
+            rows = labtext.parse_rows(text) if text else []
         except Exception:
             rows = []
-        return text, rows
-    except Exception:
-        log.exception("could not list the attached picture's results")
-        return "", []
+        return PageRead(hint=patient, has_text=bool(text), text=text, rows=rows, preview=png)
+    except Exception as exc:
+        log.warning("could not verify the attached picture (%s)", type(exc).__name__)
+        return PageRead(failed=True)
 
 
 # ---------------------------------------------------------------- the model's read of the name

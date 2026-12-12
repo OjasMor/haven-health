@@ -33,6 +33,14 @@ class ImportProblem(BadRequest):
     code = "import_failed"
 
 
+class MixedPatients(ImportProblem):
+    """An input with conflicting patient headers cannot be assigned to one profile."""
+
+    def __init__(self) -> None:
+        super().__init__("This file appears to name more than one person. "
+                         "Add a separate file for each person. Haven did not add any results.")
+
+
 class NeedsPassword(HavenError):
     """The file is protected; the queue parks the import with ``needs="password"``."""
 

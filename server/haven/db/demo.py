@@ -34,6 +34,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from haven.db import demo_report
 from haven.contracts import (
     MemberCreate,
     RecordIn,
@@ -90,6 +91,8 @@ class _Builder:
 
     def lab(self, p: _Person, key: str, i: int, when: date, title: str, code: str, value: float,
             unit: str, lo: float | None, hi: float | None, **kw: Any) -> None:
+        if kw.get("file_id") and key in demo_report.EVIDENCE:
+            kw["detail"] = demo_report.EVIDENCE[key]
         self.add(
             p, f"{key}:{i}", kind="lab", title=title, code_system="LOINC", code=code,
             value_num=round(value, 2), unit=unit, ref_low=lo, ref_high=hi,
@@ -217,7 +220,7 @@ def seed(vault: Any, *, today: date | None = None, quiet: bool = False) -> dict[
         pdf = i % 2 == 1  # alternate between the portal and a scanned lab PDF
         src = {"source": "pdf", "confidence": 0.97} if pdf else {}
         if i == 6:  # the latest panel came as the lab report PDF (Records shows the original)
-            src = {"file_id": files["lab_report"]}
+            src = {"file_id": files["lab_report"], "source": "pdf"}
         b.lab(daniel, "ldl", i, d, "LDL Chol Calc (NIH)" if pdf else "LDL Cholesterol", "13457-7" if not pdf else None,
               ldl[i], "mg/dL", 0, 99, **src)
         b.lab(daniel, "hdl", i, d, "HDL Cholesterol", "2085-9", hdl[i], "mg/dL", 39, None, **src)
@@ -443,13 +446,11 @@ def _png(img: Any, max_side: int = 1100) -> bytes:
 
 
 def _pdf_preview(data: bytes) -> bytes:
-    import pypdfium2 as pdfium
+    from haven.importers.pdf_pages import document
 
-    pdf = pdfium.PdfDocument(data)
-    try:
-        return _png(pdf[0].render(scale=1.6).to_pil().convert("RGB"))
-    finally:
-        pdf.close()
+    with document(data) as pdf:
+        image, _ = pdf.render(0, scale=1.6)
+    return _png(image)
 
 
 def _text_of(lines: list[tuple[str, str]]) -> str:
@@ -497,26 +498,9 @@ def _demo_files(vault: Any, today: date, elena: _Person, daniel: _Person, lucy: 
 
     # Daniel's latest lab report (the values of his newest panel in the records)
     d = _years_ago(today, 0.1)
-    lab = [
-        ("h1", LAB), ("", "Demo laboratory report. Fictional patient, fictional laboratory."),
-        ("", ""), ("b", f"Patient: Daniel Rivera      Date of birth: {daniel.birth:%m/%d/%Y}"),
-        ("", f"Collected: {_when(d)}      Ordered by: Dr. Amara Okafor, {CLINIC}"),
-        ("h2", "Lipid panel and metabolic tests"),
-        ("b", "Test                                      Result        Reference range"),
-        ("", "LDL Cholesterol                           96 mg/dL      0 - 99"),
-        ("", "HDL Cholesterol                           45 mg/dL      > 39"),
-        ("", "Triglycerides                              131 mg/dL     0 - 149"),
-        ("", "Cholesterol, Total                        167 mg/dL     100 - 199"),
-        ("", "Hemoglobin A1c                            5.7 %          4.8 - 5.6     HIGH"),
-        ("", "Glucose (fasting)                          99 mg/dL      65 - 99"),
-        ("", "ALT (SGPT)                                  27 IU/L        0 - 44"),
-        ("", "Creatinine                                 0.96 mg/dL     0.76 - 1.27"),
-        ("h2", "Comment"),
-        ("", "Hemoglobin A1c 5.7-6.4% is in the prediabetes range. LDL is now under 100 mg/dL."),
-    ]
-    pdf = _pdf_bytes(lab)
+    pdf, text = demo_report.report(LAB, daniel.birth, d, _pdf_bytes)
     keep("lab_report", pdf, f"Lab report {d.isoformat()}.pdf", "application/pdf", "pdf",
-         _pdf_preview(pdf), _text_of(lab))
+         _pdf_preview(pdf), text)
 
     # Rosa's discharge summary after a fall (a short observation stay)
     fall = _years_ago(today, 1.1)

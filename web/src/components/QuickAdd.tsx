@@ -95,8 +95,6 @@ function formKindOf(r: HealthRecord): FormKind {
 
 const str = (v: unknown) => (v == null ? "" : String(v));
 
-let pendingOdd: string | null = null;
-
 export function QuickAddSheet() {
   const { quickAdd, openQuickAdd, members, focusId, settings, toast, openPanel, dataChanged } = useApp();
   const editing = quickAdd?.record ?? null;
@@ -181,8 +179,7 @@ export function QuickAddSheet() {
         const unit = measure === "weight" ? weightUnit : measure === "temperature" ? tempUnit : "mg/dL";
         if (!inRange(v, unit)) return `That number does not look right for ${measure === "glucose" ? "blood sugar" : measure} in ${unit}.`;
         if (measure === "weight" && oddAdultWeight(v!, unit, ageParts(who?.birth_date)?.years ?? null) && okOdd !== `${v}${unit}`) {
-          setOkOdd(null);
-          pendingOdd = `${v}${unit}`;
+          setOkOdd(`${v}${unit}`);
           return `${v} ${unit} is unusual for an adult. Check the number, or press Save again to keep it.`;
         }
         const title = measure === "weight" ? "Weight" : measure === "temperature" ? "Body temperature" : "Blood sugar";
@@ -242,13 +239,8 @@ export function QuickAddSheet() {
   };
 
   const save = async () => {
-    pendingOdd = null;
     const r = build();
-    if (typeof r === "string") {
-      // A second Save on the same unusual value keeps it.
-      if (pendingOdd) setOkOdd(pendingOdd);
-      return setError(r);
-    }
+    if (typeof r === "string") return setError(r);
     setBusy(true);
     setError(null);
     try {

@@ -12,6 +12,8 @@ import { Button, Dialog, ErrorNote, Field, Notice, PageHeader, Progress, Segment
 import { bytesLabel, isoDate } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
 import { navigate, type Route } from "../lib/router";
+import { clearPrivateViews } from "../lib/privacy";
+import { lockProtectedProfiles, profileSessionChanged } from "../lib/profileSession";
 import { hasShell, openExternal, revealInFinder } from "../lib/shell";
 
 const SECTIONS: { id: string; label: string; icon: IconName }[] = [
@@ -64,20 +66,27 @@ function Privacy() {
   const recordsBytes = u ? u.db_bytes + u.files_bytes : 0;
   return (
     <>
-      <Row title="Everything stays on this Mac">
+      <Row title="Your private records">
         <ul className="set-checks">
-          <Check ok>No account. Haven does not know who you are.</Check>
-          <Check ok>No cloud. Records are read and kept on this Mac only.</Check>
+          <Check ok>No Haven account or cloud storage. Your vault lives on this Mac.</Check>
+          <Check ok>This Mac reads records and runs answers locally. Downloads fetch the models.</Check>
           <Check ok>No analytics or tracking of any kind.</Check>
-          <Check ok>Only this Mac can reach Haven. The only internet use is downloads you start.</Check>
+          <Check ok>A temporary local connection lets you receive selected Apple Health readings or scanned pages, or send a visit report to iPhone. Each transfer needs your approval.</Check>
+          <Check ok>Source links open in your browser. Copies you export, print or save are outside the vault.</Check>
           {u ? (
             <Check ok={u.outbound_since_launch === 0 ? true : null}>
               {u.outbound_since_launch === 0
-                ? "Since Haven opened, it has made no connections to the internet."
-                : `Since Haven opened, it has connected to the internet ${u.outbound_since_launch} ${u.outbound_since_launch === 1 ? "time" : "times"}, all for downloads you started.`}
+                ? "No model download connections since Haven opened."
+                : `The model downloader has opened ${u.outbound_since_launch} ${u.outbound_since_launch === 1 ? "connection" : "connections"} since Haven opened.`}
             </Check>
           ) : null}
-          <Check ok={v.encrypted}>{v.encrypted ? "Records are encrypted, with the key kept in your Mac's Keychain." : "Haven's database is not encrypted on this Mac. Turning on FileVault protects it."}</Check>
+          <Check ok={v.encrypted && v.key_store !== "file"}>
+            {!v.encrypted ? "This development vault is unencrypted. Use fictional data only."
+              : v.key_store === "keychain" ? "Your records are encrypted. The key is in your Mac’s login Keychain."
+              : v.key_store === "file" ? "Your records are encrypted, but the key is saved beside the database. Anyone with a copy of the folder could read it."
+              : v.key_store === "temporary" ? "This temporary vault is encrypted. Its key is in memory."
+              : "Your records are encrypted."}
+          </Check>
           <Check ok={v.filevault}>
             {v.filevault === true ? "FileVault is on, so the whole disk is encrypted." : v.filevault === false ? "FileVault is off. Turn it on in System Settings, Privacy and Security, to protect everything on this Mac." : "Haven could not tell whether FileVault is on."}
           </Check>
@@ -86,7 +95,7 @@ function Privacy() {
           <details className="tech">
             <summary>Technical details</summary>
             <p className="soft small">
-              Haven listens only on {u.listening.join(", ")}. These are loopback addresses: other computers, even on your own network, cannot reach them.
+              The vault API listens on {u.listening.join(", ")}. Only this Mac can reach these addresses. The iPhone receiver is separate and opens only when you start pairing.
             </p>
           </details>
         ) : null}
@@ -132,7 +141,6 @@ function Privacy() {
 
 /** "Choose a backup", then its passphrase. Used in Settings and at first run. */
 export function RestoreBackup({ label = "Choose a backup", variant = "secondary" }: { label?: string; variant?: "secondary" | "quiet" }) {
-  const { toast } = useApp();
   const [file, setFile] = useState<File | null>(null);
   const [pass, setPass] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -185,8 +193,7 @@ export function RestoreBackup({ label = "Choose a backup", variant = "secondary"
             try {
               await api.restoreVault(file!, pass);
               close();
-              toast("Backup restored");
-              setTimeout(() => window.location.reload(), 800);
+              clearPrivateViews();
             } catch (err) {
               const ae = toApiError(err);
               setError(ae.code === "wrong_passphrase" ? "That passphrase does not open this backup." : errorWords(ae));
@@ -244,6 +251,7 @@ function Backup() {
 
   return (
     <>
+      <p className="soft small">Before backing up, replacing or erasing your vault, <a href="#/family">unlock every profile in Family</a>, including anyone removed from the list.</p>
       <Row title="Make a backup" aside={<Button icon="download" onClick={() => setMaking(true)}>Make a backup</Button>}>
         <p>One file with every record, document and note, locked with a passphrase you choose. Keep it somewhere safe, like an external drive. It works on any Mac with Haven, as long as you have the passphrase.</p>
       </Row>
@@ -301,6 +309,7 @@ function Backup() {
               onClick={async () => {
                 try {
                   await api.eraseVault(eraseModels);
+                  clearPrivateViews();
                   window.location.hash = "";
                   window.location.reload();
                 } catch (e) {
@@ -490,11 +499,38 @@ function Appearance() {
 }
 
 function Passcodes() {
-  const { members } = useApp();
+  const { members, settings, saveSettings, toast } = useApp();
+  const minutes = settings?.profile_lock_minutes ?? 5;
+  const [busy, setBusy] = useState(false);
+  const change = async (interval: number) => {
+    setBusy(true);
+    try {
+      await saveSettings({ profile_lock_minutes: interval });
+      profileSessionChanged();
+      toast("Lock time saved");
+    } catch (e) {
+      toast(errorWords(toApiError(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
+    <>
+    <Row title="Automatic lock" aside={
+      <Select aria-label="Lock protected profiles after" value={minutes} disabled={busy || !settings}
+        onChange={e => void change(Number(e.target.value))}>
+        {[...new Set([1, 5, 15, 30, minutes])].sort((a, b) => a - b).map(n =>
+          <option key={n} value={n}>{n === 1 ? "1 minute" : n + " minutes"}</option>)}
+      </Select>
+    }>
+      <p>After this long without activity in Haven, profiles with a passcode lock in all windows.
+        Save changes before stepping away. Unsaved edits and drafts close when profiles lock.</p>
+      {members.some(m => m.locked && m.unlocked) &&
+        <Button size="sm" icon="lock" onClick={lockProtectedProfiles}>Lock profiles now</Button>}
+    </Row>
     <Row title="Profile passcodes">
       <p>
-        A passcode keeps casual eyes out of one person's profile on this Mac, for example a teenager's. It is a soft lock, not extra encryption. Locked profiles stay out of answers about the whole family until unlocked.
+        A passcode hides a profile and any chats that used it. Older chats wait until all profiles are unlocked. All profiles use one vault. A Mac user who can authenticate can reset a passcode.
       </p>
       <ul className="set-people">
         {members.map((m) => (
@@ -509,6 +545,7 @@ function Passcodes() {
         ))}
       </ul>
     </Row>
+    </>
   );
 }
 
@@ -771,7 +808,7 @@ function Advanced() {
       await saveSettings({ doctor_model: id === "auto" ? null : id });
       await refreshModels();
       // Say what happens next (QA: choosing another level said nothing).
-      toast("Haven is switching (about a minute). You can keep using it; the next answer will use the new one.");
+      toast("Model preference saved. Haven will use it for the next question if it fits in memory.");
     } catch (e) {
       setQError(errorWords(toApiError(e)));
     }
@@ -798,14 +835,14 @@ function Advanced() {
       </Notice>
       <GetReady />
       <Followups />
-      <Row title="Quality">
-        <p>Higher quality answers are slower to start and use more memory and disk space. This Mac has {status.memory_gb.toFixed(0)} GB of memory.</p>
+      <Row title="Medical model">
+        <p>This Mac has {status.memory_gb.toFixed(0)} GB of memory. Larger versions need more space and may take longer. More precision doesn’t guarantee a more accurate answer.</p>
         {switched ? (
           <Notice tone="discuss" icon="info">
             {switched.message}
           </Notice>
         ) : null}
-        <div className="quality" role="radiogroup" aria-label="Quality">
+        <div className="quality" role="radiogroup" aria-label="Medical model">
           {[{ id: "auto", label: "Automatic", note: "Haven chooses for this Mac." }, ...doctors.map((d) => ({ id: d.id, label: levelName(d), note: d.note ?? null }))].map((q) => {
             const m = doctors.find((x) => x.id === q.id);
             return (
@@ -818,6 +855,7 @@ function Advanced() {
                 onClick={() => void choose(q.id)}
               >
                 <strong>{q.label}</strong>
+                {m && m.name !== q.label ? <span className="small">{m.name}</span> : null}
                 {q.note ? <span className="soft small">{q.note}</span> : null}
                 {m ? (
                   <span className="soft small">
@@ -849,7 +887,7 @@ function Advanced() {
       </Row>
       <DocumentReaderRow />
       <Row title="Double-check answers" aside={<Switch label="Double-check answers" checked={settings?.second_look ?? true} onChange={(v) => void saveSettings({ second_look: v })} />}>
-        <p>After each answer, Haven reads it again against the records and points out anything that does not match. Adds a few seconds.</p>
+        <p>Ask the local model to look for possible mistakes after each answer. It can take longer and can miss errors. Basic number and medicine checks always run.</p>
       </Row>
       <Row title="Keep ready for">
         <p>How long Haven stays ready after a question. Longer means faster answers but more memory in use.</p>

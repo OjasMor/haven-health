@@ -48,9 +48,15 @@ def classify(text: str, *, has_image: bool = False, medicine_names: Sequence[str
     if _MEDICINE.search(t) or names_a_med:
         if not _SYMPTOM.search(t) or re.search(r"\bside effects?\b|\bcaus\w+\b", t, re.I):
             return "medicine"
-    if _names_lab(t) or (_RESULT.search(t) and re.search(r"\d", t)):
+    # "Is feeling sick at 10 weeks normal?" and "A cough for 3 days, is
+    # that normal?" contain numbers, not test results. A named lab or
+    # an explicit result still takes precedence over a general symptom.
+    symptom = _SYMPTOM.search(t)
+    if _names_lab(t) or (_RESULT.search(t) and re.search(r"\d", t)
+                         and (not symptom or re.search(
+                            r"\b(?:results?|test|labs?|report|range|level|reading|blood work|bloodwork|panel)\b", t, re.I))):
         return "result"
-    if _SYMPTOM.search(t):
+    if symptom:
         return "symptom"
     if _RESULT.search(t) and re.search(r"\b(?:result|test|level|lab|blood work|panel)\b", t, re.I):
         return "result"

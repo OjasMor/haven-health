@@ -1,7 +1,8 @@
 // Family: everyone, then one person's overview. Adding and editing people, and the
 // optional soft passcode per profile (L5).
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { avatarFile, useLocalPhoto } from "../lib/localPhoto";
 import { ApiError, api, fileUrl } from "../api/client";
 import type { HealthRecord, Member, MemberCreate, Overview, Sex } from "../api/types";
 import { useApp } from "../app/state";
@@ -16,6 +17,8 @@ import { errorWords, passcodeError, toApiError, useCountdown, useResource } from
 import { href, navigate, type Route } from "../lib/router";
 import { hasShell, resetPasscode } from "../lib/shell";
 import { labTitle, medName } from "../lib/labels";
+import { clearPrivateViews } from "../lib/privacy";
+import { profileOpened } from "../lib/profileSession";
 
 const RELATIONS = ["Partner", "Daughter", "Son", "Mother", "Father", "Grandmother", "Grandfather", "Sister", "Brother", "Friend"];
 
@@ -43,7 +46,11 @@ export function MemberForm({
   const [sex, setSex] = useState<Sex | "">(member?.sex ?? "");
   const [notes, setNotes] = useState(member?.notes ?? "");
   const [photo, setPhoto] = useState<string | null>(member?.photo_file_id ?? null);
-  const [photoUrl, setPhotoUrl] = useState<string | null>(member?.photo_file_id ? fileUrl(member.photo_file_id) : null);
+  const [draft, setDraft] = useState<File>();
+  const preview = useLocalPhoto(draft);
+  const photoUrl = draft ? preview : photo ? fileUrl(photo) : null;
+  const processing = useRef<AbortController | null>(null);
+  useEffect(() => () => processing.current?.abort(), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -64,6 +71,15 @@ export function MemberForm({
       photo_file_id: photo,
     };
     try {
+      if (draft) {
+        const task = new AbortController();
+        processing.current = task;
+        const uploaded = await api.upload(draft, task.signal);
+        if (task.signal.aborted) return;
+        body.photo_file_id = uploaded.file_id;
+        setPhoto(uploaded.file_id);
+        setDraft(undefined);
+      }
       const m = member ? await api.updateMember(member.id, body) : await api.createMember(body);
       await onSaved(m);
     } catch (e) {
@@ -79,13 +95,14 @@ export function MemberForm({
       setError(`${f.name} is not a photo. Choose a JPEG or PNG.`);
       return;
     }
-    setPhotoUrl(URL.createObjectURL(f));
+    setBusy(true);
+    setError(null);
     try {
-      const r = await api.upload(f);
-      setPhoto(r.file_id);
+      setDraft(await avatarFile(f));
     } catch {
-      setPhotoUrl(null);
       setError("That photo could not be added. Try a JPEG or PNG.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -100,10 +117,15 @@ export function MemberForm({
       <div className="member-form-photo">
         <label className="photo-pick" title="Add a photo (optional)">
           {photoUrl ? <img src={photoUrl} alt="" /> : <Icon name="photo" size={22} />}
-          <input type="file" accept="image/*" className="sr-only" onChange={(e) => void pickPhoto(e.target.files?.[0])} />
+          <input type="file" accept="image/*" disabled={busy} className="sr-only" onChange={(e) => {
+            void pickPhoto(e.target.files?.[0]);
+            e.target.value = "";
+          }} />
           <span className="sr-only">Add a photo (optional)</span>
         </label>
-        <span className="soft small">{photoUrl ? "Photo" : "Photo, optional"}</span>
+        {photoUrl ? <button type="button" className="link-quiet small" disabled={busy}
+          onClick={() => { setDraft(undefined); setPhoto(null); }}>Remove photo</button>
+          : <span className="soft small">Photo, optional</span>}
       </div>
       <div className="member-form-fields">
         <Field label={isMe ? "Your name" : "Name"} error={nameError}>
@@ -241,7 +263,8 @@ function PasscodeDialog({ member, open, onClose, onChanged }: { member: Member; 
     try {
       if (mode === "remove") await api.removeLock(member.id, { passcode: current });
       else await api.setLock(member.id, { passcode: code, current: has ? current : null });
-      onChanged();
+      if (mode === "remove") onChanged();
+      else clearPrivateViews();
       onClose();
     } catch (e) {
       setError(passcodeError(toApiError(e), "That is not the current passcode.", startWait));
@@ -257,7 +280,7 @@ function PasscodeDialog({ member, open, onClose, onChanged }: { member: Member; 
       title={has ? `${possessive(firstName(member.name))} passcode` : `Add a passcode for ${firstName(member.name)}`}
       description={
         <p>
-          A passcode keeps casual eyes out of this profile on this Mac, for example a teenager's records. It is not extra encryption. Locked profiles are left out of answers about the whole family.
+          A passcode hides this profile and chats that used it, including older chats where Haven can’t tell who was included. Records share the same encrypted vault. Anyone who can authenticate as the Mac user can reset a passcode.
         </p>
       }
       footer={
@@ -310,6 +333,8 @@ export function UnlockCard({ member, onUnlocked }: { member: Member; onUnlocked:
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { settings } = useApp();
+  const interval = settings?.profile_lock_minutes ?? 5;
   const [forgot, setForgot] = useState(false);
   const [wait, startWait] = useCountdown();
   const unlock = async () => {
@@ -317,6 +342,7 @@ export function UnlockCard({ member, onUnlocked }: { member: Member; onUnlocked:
     setError(null);
     try {
       await api.unlock(member.id, code);
+      profileOpened();
       onUnlocked();
     } catch (e) {
       setError(passcodeError(toApiError(e), "That passcode is not right. Try again.", startWait));
@@ -333,7 +359,7 @@ export function UnlockCard({ member, onUnlocked }: { member: Member; onUnlocked:
     <div className="unlock">
       <Avatar member={member} size={64} />
       <h2>{possessive(firstName(member.name))} profile is locked</h2>
-      <p className="soft">Enter the passcode to see it. It stays unlocked until you lock it again or close Haven.</p>
+      <p className="soft">Enter the passcode to open this profile. It locks after {plural(interval, "minute")} of inactivity in Haven or when you quit.</p>
       <form
         className="unlock-form"
         onSubmit={(e) => {
@@ -473,8 +499,8 @@ function RemoveDialog({ open, onClose, id, name }: { open: boolean; onClose: () 
         <label className="check-row">
           <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
           <span>
-            Delete {possessive(name)} records, documents, conversations and visits for good instead. This cannot be undone, except from a backup made
-            before today.
+            Permanently delete {possessive(name)} records, documents, visits and chats, including shared chats that used this profile and older
+            whole-family chats. You can only recover them from a previous backup.
           </span>
         </label>
         {error ? <p className="field-hint field-hint-error" role="alert">{error}</p> : null}
@@ -488,6 +514,7 @@ function RemovedPeople() {
   const { refreshMembers, toast, dismissToast } = useApp();
   const list = useResource<Member[]>(() => api.archivedMembers(), []);
   const [purging, setPurging] = useState<Member | null>(null);
+  const [unlocking, setUnlocking] = useState<Member | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!list.data?.length) return null;
   return (
@@ -498,6 +525,9 @@ function RemovedPeople() {
           <li key={m.id}>
             <Avatar member={m} size={32} />
             <span className="removed-name">{m.name}</span>
+            {isLockedNow(m) ? (
+              <Button size="sm" variant="quiet" icon="lock" onClick={() => setUnlocking(m)}>Unlock</Button>
+            ) : <>
             <Button
               size="sm"
               variant="quiet"
@@ -517,10 +547,14 @@ function RemovedPeople() {
             <Button size="sm" variant="quiet" icon="trash" onClick={() => setPurging(m)}>
               Delete for good
             </Button>
+            </>}
           </li>
         ))}
       </ul>
       {error ? <p className="field-hint field-hint-error" role="alert">{error}</p> : null}
+      <Dialog open={!!unlocking} onClose={() => setUnlocking(null)} title="Unlock a removed profile">
+        {unlocking ? <UnlockCard member={unlocking} onUnlocked={() => { setUnlocking(null); list.reload(); }} /> : null}
+      </Dialog>
       <Dialog
         open={!!purging}
         onClose={() => setPurging(null)}
@@ -551,7 +585,7 @@ function RemovedPeople() {
           </>
         }
       >
-        <p>Their records, documents, conversations and visits are deleted from this Mac. This cannot be undone, except from a backup made before today.</p>
+        <p>This permanently deletes their records, documents, visits and chats, including shared chats that used this profile and older whole-family chats. You can only recover them from a previous backup.</p>
       </Dialog>
     </section>
   );
@@ -733,8 +767,7 @@ function Person({ id }: { id: string }) {
             onClick={async () => {
               try {
                 await api.relock(member.id);
-                await refreshMembers();
-                toast(`${possessive(name)} profile is locked again`);
+                clearPrivateViews();
               } catch (e) {
                 toast(errorWords(toApiError(e)));
               }

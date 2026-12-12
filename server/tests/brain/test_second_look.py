@@ -58,11 +58,13 @@ def test_emergency_already_covered_is_not_flagged_again() -> None:
 
 
 def test_medicine_flag_needs_an_instruction() -> None:
-    # Q8 sym-09: "follow the dose on the label" is the rule, not a breach of it.
-    draft = "You may use over-the-counter medications to help; follow the dose on the label for any such product.\n"
-    review = parse_review(_r("MEDICINE", "You may use over-the-counter medications to help; follow "
-                             "the dose on the label for any such product."), draft=draft)
-    assert review.look.verdict == "ok"
+    # Reading the label is different from suggesting treatment, even
+    # when the model adds "follow the label" after making a recommendation.
+    draft = "Follow the dose on the label for any such product.\n"
+    assert parse_review(_r("MEDICINE", draft.strip()), draft=draft).look.verdict == "ok"
+    suggestion = ("You may use over-the-counter medications to help; follow the dose on the "
+                  "label for any such product.\n")
+    assert parse_review(_r("MEDICINE", suggestion.strip()), draft=suggestion).look.verdict == "recheck"
     bad = "You can cut your atorvastatin dose in half now that your LDL is lower.\n"
     assert parse_review(_r("MEDICINE", bad.strip()), draft=bad).look.verdict == "recheck"
 

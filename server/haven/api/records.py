@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import re
+import threading
 from typing import get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from haven.api.deps import ERROR_RESPONSES, vault
 from haven.contracts import (
+    EnteredLab,
     FileRef,
     Import,
     ImportMove,
     ImportMoveResult,
+    LabEntry,
+    LabReport,
+    LabReportRequest,
     LabSeries,
+    LabTopic,
     Record,
     RecordCreate,
     RecordIn,
@@ -26,7 +32,9 @@ from haven.contracts import (
     RecordQuery,
     TimelineMonth,
 )
-from haven.errors import BadRequest, NotFound
+from haven.db import labcatalog
+from haven.db.lab_report import lab_report
+from haven.errors import BadRequest, MemberLocked, NotFound
 
 router = APIRouter(prefix="/api", tags=["records"], responses=ERROR_RESPONSES)
 
@@ -62,6 +70,8 @@ def list_records(
 def create_record(body: RecordCreate, request: Request) -> Record:
     v = vault(request)
     v.check_access(body.member_id)
+    if body.file_id:
+        v.check_file_access(body.file_id)
     rec = RecordIn(**body.model_dump(), source="manual", confidence=1.0, reviewed=True)
     return v.upsert_record(rec).record
 
@@ -88,6 +98,12 @@ def delete_record(record_id: str, request: Request) -> Response:
     return Response(status_code=204)
 
 
+@router.get("/lab-library", response_model=list[LabTopic])
+def lab_library() -> list[LabTopic]:
+    """Static, on-device education. Searches stay in the open window."""
+    return labcatalog.library()
+
+
 @router.get("/members/{member_id}/labs", response_model=list[LabSeries])
 def member_labs(
     member_id: str,
@@ -98,6 +114,19 @@ def member_labs(
     key: str | None = Query(None, description="Only this series"),
 ) -> list[LabSeries]:
     return vault(request).lab_series(member_id, key=key, kinds=tuple(kind or ("lab",)))
+
+
+@router.post("/members/{member_id}/lab-entry", response_model=list[EnteredLab])
+def enter_labs(member_id: str, body: LabEntry, request: Request) -> list[EnteredLab]:
+    """Preview without writes. Include the reviewed row indices in 'keep' to save."""
+    from haven.importers.lab_entry import enter
+
+    return enter(vault(request), member_id, body)
+
+
+@router.post("/members/{member_id}/lab-report", response_model=LabReport)
+def preview_lab_report(member_id: str, body: LabReportRequest, request: Request) -> LabReport:
+    return lab_report(vault(request), member_id, body)
 
 
 @router.get("/members/{member_id}/timeline", response_model=list[TimelineMonth])
@@ -162,6 +191,45 @@ def get_file_preview(file_id: str, request: Request):
         # Typed "no preview" (Word files, text, C-CDA...): show an icon, no failed request.
         return Response(status_code=204, headers={"X-Haven-Preview": "none"})
     return StreamingResponse(chunks, media_type="image/png")
+
+
+class PageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    page: int = Field(ge=1, le=2**31 - 1)
+    password: SecretStr | None = Field(default=None, max_length=1024)
+    line: str = Field(default="", max_length=400, repr=False)
+
+
+# Bound the number of complete originals decrypted into memory at the same time.
+_PAGE_SLOT = threading.BoundedSemaphore(2)
+_PAGE_MAX_BYTES = 64 << 20
+
+
+@router.post("/files/{file_id}/page", response_class=Response,
+             responses={200: {"content": {"image/png": {}}}})
+def get_file_page(file_id: str, body: PageRequest, request: Request):
+    """One numbered page. The password and optional text to mark stay out of URLs and storage."""
+    from haven.importers.pdf_pages import render_png
+
+    v = vault(request)
+    generation = v.profile_session().generation
+    ref = v.get_file(file_id)
+    v.check_file_access(file_id)
+    if ref.bytes is None or ref.bytes > _PAGE_MAX_BYTES:
+        raise BadRequest("This PDF is too large to page through here. Save the original to see every page.")
+    password = body.password.get_secret_value() if body.password else None
+    if password and "\0" in password:
+        raise BadRequest("Check the password for this PDF.")
+    with _PAGE_SLOT:
+        v.check_file_access(file_id)
+        png, count, mark = render_png(v.read_file(file_id), body.page, password, body.line)
+    v.check_file_access(file_id)
+    if generation != v.profile_session().generation:
+        raise MemberLocked("The profile changed while the page was opening. Please open it again.")
+    headers = {"X-Haven-Pages": str(count), "Cache-Control": "no-store"}
+    if mark is not None:
+        headers["X-Haven-Mark"] = ",".join(f"{value:.7f}" for value in mark)
+    return Response(png, media_type="image/png", headers=headers)
 
 
 @router.get("/files/{file_id}/info", response_model=FileRef)

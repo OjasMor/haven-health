@@ -12,7 +12,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
-from haven.brain.context import Context, LabFact, long_date, mentions, month_year, with_unit
+from haven.brain.context import (Context, LabFact, change_amount, difference, long_date, mentions,
+                                  month_year, with_unit)
 from haven.contracts import ANSWER_SECTIONS, Member
 
 MAX_FACTS = 4
@@ -144,7 +145,12 @@ def trend_phrase(points: list[tuple[str, float]]) -> str | None:
 def fact_sentences(f: LabFact, whose: str) -> str:
     """Two short sentences about one result, numbers and words from code."""
     name = f.name if f.name[:2].isupper() else f.name[:1].lower() + f.name[1:]
-    s = f"{whose} latest {name} was {f.shown_value} on {long_date(f.date)}"
+    if f.value is None:
+        date_label = f" on {long_date(f.date)}" if f.date else " (date unknown)"
+        suffix = " " + f.comparison_note if f.comparison_note else ""
+        return f"{whose} {name} was reported as “{f.shown_value}”{date_label}. [{f.alias}]{suffix}"
+    s = (f"{whose} latest {name} was {f.shown_value} on {long_date(f.date)}" if f.date
+         else f"{whose} {name} was {f.shown_value} (date unknown)")
     if f.note:
         s += f", {f.note[:1].lower() + f.note[1:].rstrip('.')}"
     elif f.value2 is not None and f.flag == "high":
@@ -158,22 +164,31 @@ def fact_sentences(f: LabFact, whose: str) -> str:
     s += f". [{f.alias}]"
     if len(f.points) >= 2:
         prev_date, prev = f.points[-2]
-        diff = round(f.value - prev, 2)
+        diff = difference(f.value, prev)
+        then = long_date(prev_date) if prev_date[:7] == f.date[:7] else month_year(prev_date)
+        when = ("on " if prev_date[:7] == f.date[:7] else "in ") + then
         # Blood pressure points hold the top number only: say so ("It was 128 mmHg" read as
         # the whole reading, QA pass 5).
         it, it_is = ("The top number", "the top number is") if f.value2 is not None else ("It", "it is")
-        if f.direction and f.direction.startswith("about the same"):
-            s += f" {it} was {with_unit(prev, f.unit)} in {month_year(prev_date)}, about the same."
+        if f.previous_alias and f.value2 is None:
+            # Name the test here too so the verifier can connect its earlier citation.
+            it = f.name
+        if not diff or (f.direction and f.direction.startswith("about the same")):
+            s += f" {it} was {with_unit(prev, f.unit)} {when}, about the same."
         else:
-            s += (f" {it} was {with_unit(prev, f.unit)} in {month_year(prev_date)}, so {it_is} "
-                  f"{with_unit(abs(diff), f.unit)} {'higher' if diff > 0 else 'lower'}"
-                  + (" (better)" if f.direction and "(better)" in f.direction else
-                     " (worse)" if f.direction and "(worse)" in f.direction else "") + ".")
+            s += (f" {it} was {with_unit(prev, f.unit)} {when}, so {it_is} "
+                  f"{change_amount(diff, f.unit)} {'higher' if diff > 0 else 'lower'}.")
+        if f.value2 is not None and len(f.pressure_points) > 1 and f.pressure_points[-2][0] == prev_date:
+            s += f" The bottom number was {with_unit(f.pressure_points[-2][2], f.unit)} then."
+        if f.previous_alias:
+            s += f" [{f.previous_alias}]"
         phrase = trend_phrase(f.points) if len(f.points) >= 3 else None
         if phrase:
             if f.value2 is not None:
                 phrase = phrase.replace(" it ", " the top number ", 1)
             s += f" {phrase}"
+    if f.comparison_note and (f.date or f.comparison_note != "The test date is missing."):
+        s += f" {f.comparison_note}"
     return s
 
 
@@ -219,6 +234,81 @@ def _relevant_facts(context: Context, question: str) -> list[LabFact]:
         if (terms and (mentions(q, terms) or (extra and terms & extra))) or f.name.lower() in q:
             picked.append(f)
     return picked
+
+
+def with_guides(context: Context, section: str) -> str:
+    """Give both the person and the model a source for the chosen results.
+
+    Use only tests cited in this section. A second A1c from a different
+    date should cite the same background once. References are general,
+    never an extra personal finding or a link chosen by generated text.
+    """
+    from haven.knowledge import guides
+
+    chosen = context.selected_facts or context.facts
+    keys = {f.alias: f.key.split("--", 1)[0] for f in chosen}
+    seen = set()
+    notes = []
+    for alias in re.findall(r"\[(R\d+)\]", section):
+        guide = guides.BY_KEY.get(keys.get(alias, ""))
+        if guide is None or guide.id in seen:
+            continue
+        seen.add(guide.id)
+        ref = context.aliases.reference(guide.id, guide.title)
+        notes.append(f"{guide.insight} [{ref}]")
+        background = (f"GENERAL BACKGROUND ONLY [{ref}] {guide.title}. {guide.insight} "
+                      f"{guide.detail} Possible question for the clinician: {guide.question}")
+        context.background.append(background)
+        context.text += "\n" + background
+        if len(notes) == 2:
+            break
+    if notes:
+        section += "**Reading guide**\n\n" + "\n\n".join(notes) + "\n\n"
+    return section
+
+
+def for_explanation(context: Context, section: str | None, kind: str, *, selected: bool = False) -> str:
+    """Keep the explanation on the same evidence as the first section.
+
+    Supplying an entire panel and months of wearable data for a new symptom
+    invites spurious associations. For selected dates, even the latest result
+    for that same test can be the wrong one. Preserve the rest of the profile,
+    critical flags, and the ability to look up further results with tools.
+    """
+    if not section:
+        return context.text
+    if selected and kind == "result" and context.selected_facts:
+        # An older pair of readings says nothing about the treatment being
+        # used on those dates. Do not mix current prescriptions, diagnoses,
+        # notes, other lab panels or a planned future visit into the answer.
+        lines = ["RESULTS SELECTED BY THE PERSON. Only these readings are in scope."]
+        if context.age_months is not None:
+            age = (f"{context.age_months} months" if context.age_months < 24 else f"{context.age_years} years")
+            lines.append(f"Age today: {age}. Do not infer age at collection.")
+        lines.extend(f"- [{f.alias}] {f.name}: {f.line}" for f in context.selected_facts)
+        lines.extend(context.background)
+        return "\n".join(lines)
+    cited = set(re.findall(r"\[(R\d+)\]", section))
+    # Questions about one known test benefit from that test's history,
+    # without inviting a detour through other numbers in the chart.
+    targeted = kind == "result" and any(f.alias in cited for f in context.facts)
+    focus = selected or targeted or kind in ("symptom", "image", "medicine") or context.member is None
+    remove = set()
+    for fact in context.facts:
+        if (focus and (selected or fact.alias not in cited)
+                and fact.flag not in ("critical_high", "critical_low")):
+            remove.add("- " + fact.line)
+    if targeted:
+        # Do not turn an upcoming visit into advice to wait for that date.
+        remove.update(line for line in context.text.splitlines() if line.startswith("NEXT VISIT:"))
+    text = "\n".join(line for line in context.text.splitlines() if line not in remove)
+    # A context can contain both the lab and vital sections, with no remaining
+    # lines in one or both. Skip their headings too.
+    text = re.sub(r"^(?:RESULTS \([^\n]*\):|MEASUREMENTS:)\n(?!- \[R\d+\])", "", text + "\n", flags=re.M).rstrip()
+    if remove:
+        text += ("\nOnly selected or relevant measurements are shown. Do not assume any "
+                 "other result is normal, absent, current or the cause of a symptom.")
+    return text
 
 
 def _relevant_records(context: Context, question: str, kinds: tuple[str, ...]) -> list[str]:
@@ -413,7 +503,9 @@ def attached_part(att: Attached, whose_lower: str, question: str = "", owner=Non
 
 
 def build(context: Context, question: str, member: Member | None, kind: str, *,
-          attached: Attached | None = None, owner=None, picture_owner=None) -> str:
+          attached: Attached | None = None, owner=None, picture_owner=None,
+          child_medicine: bool = False, missed_dose: bool = False, pain_check: bool = False,
+          iron_food: bool = False) -> str:
     """Markdown for "What your records show", with [R…] citations (the filter makes chips)."""
     whose, _poss = _whose(member)
     lines = [f"## {ANSWER_SECTIONS[0]}", ""]
@@ -430,7 +522,8 @@ def build(context: Context, question: str, member: Member | None, kind: str, *,
             lines += [f"The page you attached has no name on it that Haven could read, so it is "
                       f"compared with {theirs} below.", ""]
     not_ready = attached is not None and attached.stop_here
-    facts = [] if not_ready else _relevant_facts(context, question)
+    # A lab or vital cannot determine a dosing schedule.
+    facts = [] if not_ready or missed_dose or iron_food else _relevant_facts(context, question)
     if not facts and not not_ready and attached is None and (kind == "result" or member is None):
         facts = [f for f in context.facts if f.flag not in (None, "normal") and not stale(f)]
     facts = facts[:MAX_FACTS]
@@ -442,6 +535,19 @@ def build(context: Context, question: str, member: Member | None, kind: str, *,
     if re.search(r"\b(?:vaccin\w*|immuni[sz]\w*|shots?|jabs?|booster)\b", question, re.I):
         kinds = kinds + ("immunization",)
     picked = [] if not_ready else _relevant_records(context, question, kinds)
+    if missed_dose:
+        picked = [a for a in picked if context.aliases.records[a].kind == "medication"]
+    if iron_food and not not_ready:
+        picked = [a for a, ref in context.aliases.records.items() if ref.kind == "medication"
+                  and re.search(r"\b(?:iron|ferrous|ferric)\b", ref.label, re.I)]
+    if pain_check and not not_ready:
+        risks = [a for a, ref in context.aliases.records.items() if ref.kind == "condition"
+                 and re.search(r"\b(?:kidneys?|renal|ckd|hypertension|high blood pressure|diabetes)\b", ref.label, re.I)]
+        picked = risks + [a for a in picked if a not in risks]
+    if child_medicine and not not_ready:
+        picked += [a for a, ref in context.aliases.records.items()
+                   if a not in picked and ref.kind == "condition"
+                   and re.search(r"\b(asthma|kidney|renal|liver|chickenpox|dehydration)\b", ref.label, re.I)]
     if not picked and not not_ready and kind in ("symptom", "image"):
         # A symptom: the person's ongoing conditions are always relevant background.
         picked = [a for a, r in context.aliases.records.items() if r.kind == "condition"][:3]
@@ -466,12 +572,16 @@ def build(context: Context, question: str, member: Member | None, kind: str, *,
             when = f" on {long_date(ref.date)}" if ref.date else ""
             vaccines.append(f"- {label}{when}. [{alias}]")
         elif ref.kind == "medication":
+            if missed_dose or pain_check or iron_food:
+                label = " ".join(_STRENGTH.sub(" ", label).split())
+                if not label:
+                    continue
             status, ended = context.aliases.status.get(alias, (None, None))
             if status in ("stopped", "completed", "resolved"):
                 when = f" on {long_date(ended)}" if ended else ""
                 items.append(f"{whose} records show {label} was stopped{when}. [{alias}]")
             else:
-                items.append(f"{whose} current medicines include {label}. [{alias}]")
+                items.append(f"{whose} records list {label}. [{alias}]")
         else:
             items.append(f"{whose} records {what} {label}. [{alias}]")
     if vaccines:
@@ -484,6 +594,48 @@ def build(context: Context, question: str, member: Member | None, kind: str, *,
             items.append(f"Allergies on record: {names}. " + "".join(f"[{a}]" for a in allergies[:3]))
     if not items and attached is None:
         who = "your" if whose == "Your" else whose
-        items.append(f"Nothing in {who} records is about this yet.")
+        if missed_dose:
+            items.append("The chart alone can’t identify which medicine was missed.")
+        elif iron_food:
+            items.append("Check the exact iron product on the package. A lab result can’t tell us when to take it.")
+        elif pain_check:
+            items.append("The chart can’t confirm which pain medicine is suitable.")
+        elif child_medicine:
+            items.append("A record alone can’t confirm which product is safe for this child.")
+        else:
+            items.append(f"Nothing in {who} records is about this yet.")
     lines.append("\n\n".join(items))
     return "\n".join(lines).rstrip() + "\n\n"
+
+
+_STRENGTH = re.compile(
+    r"(?<!\w)\d+(?:[.,]\d+)?(?:\s*[-/]\s*\d+(?:[.,]\d+)?)?\s*"
+    r"(?:mcg|μg|µg|mg|milligrams?|micrograms?|grams?|g|units?|ml|iu)\b"
+    r"(?:\s*/\s*(?:\d+\s*)?(?:ml|g|dose))?", re.I)
+
+
+def medicine_overview(context: Context, evidence: str, section: str | None) -> tuple[str, str | None]:
+    """Separate a medicine explanation from a copy of a prescription.
+
+    The family sees the exact label in the code-written section. Keep names,
+    formulations and status in the prompt, excluding instructions or amounts
+    the model can mistake for current treatment.
+    """
+    labels = {}
+    for alias, ref in context.aliases.records.items():
+        if ref.kind != "medication":
+            continue
+        name = " ".join(_STRENGTH.sub(" ", ref.label).split())
+        if not name:
+            name = "Medicine with no readable name"
+        if section:
+            section = section.replace(ref.label, name)
+        status, _ = context.aliases.status.get(alias, (None, None))
+        when = f" Recorded {ref.date}." if ref.date else ""
+        state = f" Status in chart: {status}." if status else ""
+        labels[alias] = f"- [{alias}] {name}.{when}{state}"
+    lines = []
+    for line in evidence.splitlines():
+        match = re.match(r"^- \[(R\d+)\]", line)
+        lines.append(labels.get(match[1], line) if match else line)
+    return "\n".join(lines), section

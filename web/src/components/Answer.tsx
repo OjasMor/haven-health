@@ -5,9 +5,10 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type { AnswerCard, Care, Emergency, SecondLook, SourceRef } from "../api/types";
 import { useApp } from "../app/state";
 import { cleanStreaming, parseMarkdown, splitSections, type Block, type Inline } from "../lib/markdown";
-import { monthYearShort } from "../lib/format";
+import { monthYearShort, shortDate } from "../lib/format";
 import { Icon, KIND_ICON } from "./Icon";
-import { Button } from "./ui";
+import { Button, Dialog } from "./ui";
+import { VisitQuestions } from "./VisitQuestions";
 
 // ---------------------------------------------------------------- markdown + chips
 
@@ -132,7 +133,7 @@ export function AnswerBody({ md, ctx, streaming, quietRecords }: { md: string; c
   return (
     <div className="answer-body">
       {s.intro ? <Markdown md={s.intro} ctx={ctx} /> : null}
-      {s.records !== null && quietRecords ? (
+      {s.records?.trim() && quietRecords ? (
         // Under an emergency card the card stands alone; the records wait one click away.
         <details className="answer-part answer-part-quiet">
           <summary className="answer-part-title">
@@ -141,7 +142,7 @@ export function AnswerBody({ md, ctx, streaming, quietRecords }: { md: string; c
           </summary>
           <Markdown md={s.records} ctx={ctx} />
         </details>
-      ) : s.records !== null ? (
+      ) : s.records?.trim() ? (
         <section className="answer-part">
           <h3 className="answer-part-title">
             <Icon name="records" size={16} />
@@ -150,7 +151,7 @@ export function AnswerBody({ md, ctx, streaming, quietRecords }: { md: string; c
           <Markdown md={s.records} ctx={ctx} />
         </section>
       ) : null}
-      {s.meaning !== null ? (
+      {s.meaning?.trim() ? (
         <section className="answer-part">
           <h3 className="answer-part-title">
             <Icon name="leaf" size={16} />
@@ -169,6 +170,58 @@ export function useChipContext(sources: SourceRef[]): ChipContext {
   return useMemo(
     () => ({ sources, onOpen: (source, id, label) => openPanel({ kind: source === "ref" ? "ref" : "record", id, label }) }),
     [sources, openPanel],
+  );
+}
+
+/** Show the model that actually wrote this answer, even after changing
+ * preferences. Historical answers may only have sources. */
+export function AnswerSources({ ctx, model, look }: {
+  ctx: ChipContext;
+  model?: string | null;
+  look?: SecondLook | null;
+}) {
+  const { models } = useApp();
+  const name = (id: string) => models.find((m) => m.id === id)?.name ?? id;
+  const records = ctx.sources.filter((s) => s.record_id);
+  const refs = ctx.sources.filter((s) => !s.record_id && s.reference_id);
+  const count = records.length + refs.length;
+  if (!count && !model) return null;
+  const group = (title: string, sources: SourceRef[]) => sources.length ? (
+    <div className="source-group">
+      <strong>{title}</strong>
+      <ul>
+        {sources.map((s, i) => (
+          <li key={i}>
+            <button type="button" onClick={() => ctx.onOpen(s.record_id ? "record" : "ref", (s.record_id ?? s.reference_id)!, s.label)}>
+              {s.label}
+              {s.date ? <span className="soft"> {shortDate(s.date)}</span> : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
+  const quantity = count + (count === 1 ? " source" : " sources");
+  return (
+    <details className="sources">
+      <summary>{model ? "How Haven answered" + (count ? " · " + quantity : "") : "Based on " + quantity}</summary>
+      <div className="source-details">
+        {group("Linked records", records)}
+        {group("Reference texts", refs)}
+        {model ? (
+          <div className="source-model">
+            <Icon name="lock" size={16} />
+            <div>
+              <strong>{name(model)} · On this Mac</strong>
+              {count ? <p>Open a source to compare it with the explanation. The model can draw conclusions beyond what the sources say.</p>
+                : <p>This explanation has no linked records or references.</p>}
+              {look?.reviewer ? <p>{look.reviewer === model ? "The same model" : name(look.reviewer)} reviewed the draft for possible errors. This is an automated check.</p>
+                : look ? <p>Haven ran automated checks. No separate model review was recorded.</p> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </details>
   );
 }
 
@@ -244,6 +297,19 @@ export const CARE: { [K in Care]: { title: string; tone: "urgent" | "discuss" | 
 const CARE_SCALE = ["At home", "Next visit", "This week", "Today", "Now"];
 
 export function CareLevel({ card }: { card: AnswerCard }) {
+  // These checks describe what to ask, without declaring it safe to wait.
+  if (card.kind === "medicine_check" && (card.care === "self_care" || card.care === "today")) {
+    const missed = card.care === "today";
+    return (
+      <div className="care care-discuss">
+        <div className="care-head">
+          <span className="care-kicker">{missed ? "Missed dose" : "Before using this medicine"}</span>
+          <strong className="care-title">{missed ? "Call a pharmacist or the prescriber now" : "Check with a pharmacist or doctor"}</strong>
+          <p className="care-reason">{card.care_reason}</p>
+        </div>
+      </div>
+    );
+  }
   const c = CARE[card.care];
   return (
     <div className={`care care-${c.tone}`}>
@@ -267,16 +333,13 @@ export function CareLevel({ card }: { card: AnswerCard }) {
 
 export function AnswerCardView({
   card,
-  onAddToVisit,
+  visitFor,
 }: {
   card: AnswerCard;
-  onAddToVisit?: (questions: string[]) => Promise<boolean>;
+  visitFor?: string | null;
 }) {
   const [added, setAdded] = useState<Set<string>>(new Set());
-  const add = async (qs: string[]) => {
-    if (!onAddToVisit) return;
-    if (await onAddToVisit(qs)) setAdded((s) => new Set([...s, ...qs]));
-  };
+  const [additions, add] = useState<string[] | null>(null);
   const remaining = card.ask_the_doctor.filter((q) => !added.has(q));
   const said = (t: string | null | undefined) => !!t && !/^(none|n\/a|-|nothing)\.?$/i.test(t.trim());
   return (
@@ -343,7 +406,7 @@ export function AnswerCardView({
         <div className="ac-section">
           <div className="ac-section-head">
             <h3>Questions for the doctor</h3>
-            {onAddToVisit && remaining.length > 1 ? (
+            {visitFor !== undefined && remaining.length > 1 ? (
               <Button size="sm" variant="quiet" icon="calendarPlus" onClick={() => add(remaining)}>
                 Add all to a visit
               </Button>
@@ -353,7 +416,7 @@ export function AnswerCardView({
             {card.ask_the_doctor.map((q, i) => (
               <li key={i}>
                 <span>{q}</span>
-                {onAddToVisit ? (
+                {visitFor !== undefined ? (
                   added.has(q) ? (
                     <span className="added">
                       <Icon name="check" size={14} /> Added
@@ -369,27 +432,31 @@ export function AnswerCardView({
           </ul>
         </div>
       ) : null}
+      {additions && <Dialog open title="Save to a visit" onClose={() => add(null)}>
+        <VisitQuestions initial={additions} memberId={visitFor ?? null} newTitle="Questions for my clinician" close={(saved) => {
+          if (saved) setAdded((s) => new Set([...s, ...additions]));
+          add(null);
+        }} />
+      </Dialog>}
     </section>
   );
 }
 
-export function SecondLookMark({ look, who }: { look: SecondLook; who?: string }) {
+export function SecondLookMark({ look }: { look: SecondLook }) {
   if (look.verdict === "ok") {
     return (
       <p className="second-look is-ok">
-        <Icon name="checkCircle" size={16} />
-        <span>
-          Checked against {who ? `${who} ` : "the "}records{look.note ? `. ${look.note}` : ""}
-        </span>
+        <Icon name="info" size={16} />
+        <span>Automated checks can miss mistakes. Confirm important details with your clinician.{look.note ? ` ${look.note}` : ""}</span>
       </p>
     );
   }
   return (
-    <div className="second-look is-recheck" role="note">
+    <div className="second-look is-recheck" role="alert">
       <Icon name="info" size={16} />
       <div>
-        <strong>One thing to re-check</strong>
-        <p>{look.note}</p>
+        <strong>Check this before relying on the answer</strong>
+        <p>{look.note ?? "Part of the answer may not match your records."}</p>
       </div>
     </div>
   );

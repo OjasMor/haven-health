@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING
 
 from haven.brain import prompts
 from haven.brain.context import FLAG_WORDS, Context, build_context, long_date, month_year, numbers_in
-from haven.brain.checks import number_mismatches
+from haven.brain.checks import ReadingCheck, diagnosis_phrases, direction_mismatches, number_mismatches, shape_mismatches
+from haven.brain.guard import safe_summary
 from haven.contracts import ChatMessage, Member, Record, SSEEvent, Visit, VisitPatch
 from haven.errors import HavenError, MemberLocked, ModelUnavailable
 from haven.knowledge import calculators as calc
@@ -75,10 +76,9 @@ def _changes(brain: HavenBrain, member: Member, ctx: Context, since: str | None)
     for r in page.items:
         when = (r.occurred_at or "")[:10]
         if when and when > since:
-            verb = "Started" if r.kind == "medication" and r.status == "active" else (
-                "Stopped" if r.status == "stopped" else "New")
-            noun = "" if r.kind == "medication" else " (condition)"
-            out.append(f"{verb} {r.title}{noun} on {long_date(when)}.")
+            noun = "medicine" if r.kind == "medication" else "condition"
+            status = ", marked stopped" if r.status == "stopped" else ""
+            out.append(f"{r.title} ({noun}{status}), recorded on {long_date(when)}.")
     return out[:10]
 
 
@@ -89,7 +89,7 @@ def _n(v: float) -> str:
 def _med_line(r: Record) -> str:
     d = r.detail or {}
     dose = " ".join(str(d[k]) for k in ("dose", "frequency") if d.get(k))
-    return f"{r.title}" + (f", {dose}" if dose else "") + (f" (since {long_date(r.occurred_at)})" if r.occurred_at else "")
+    return f"{r.title}" + (f", {dose}" if dose else "") + (f" (recorded {long_date(r.occurred_at)})" if r.occurred_at else "")
 
 
 def compose_brief(member: Member, visit: Visit, ctx: Context, overview, changes: list[str],
@@ -111,7 +111,9 @@ def compose_brief(member: Member, visit: Visit, ctx: Context, overview, changes:
     lines.append("## What has changed" + (f" since {_date_words(since)}" if since else ""))
     lines += [f"- {c}" for c in changes] or ["- No changes recorded since the last visit."]
     lines.append("")
-    lines.append("## Current medicines")
+    lines.append("## Current medicines to confirm")
+    if overview.medications:
+        lines.append("These appear in the chart. Confirm what is still being taken, including any changes.")
     lines += [f"- {_med_line(r)}" for r in overview.medications] or ["- None recorded."]
     lines.append("")
     lines.append("## Allergies")
@@ -121,7 +123,7 @@ def compose_brief(member: Member, visit: Visit, ctx: Context, overview, changes:
     lines.append("")
     if overview.conditions:
         lines.append("## Conditions")
-        lines += [f"- {r.title}" + (f" (since {long_date(r.occurred_at)})" if r.occurred_at else "")
+        lines += [f"- {r.title}" + (f" (recorded {long_date(r.occurred_at)})" if r.occurred_at else "")
                   for r in overview.conditions]
         lines.append("")
     # Results the visit is about first (blood pressure for a blood pressure check), then the
@@ -140,7 +142,7 @@ def compose_brief(member: Member, visit: Visit, ctx: Context, overview, changes:
                 flag = f.note.rstrip(".").lower()
             else:
                 flag = FLAG_WORDS.get(f.flag, "").split(",")[0] if f.flag and f.flag != "normal" else ""
-            latest = f"{f.shown_value}, {long_date(f.date)}" + (f" ({flag})" if flag else "")
+            latest = f"{f.shown_value}, {long_date(f.date) or 'date unknown'}" + (f" ({flag})" if flag else "")
             trend = ""
             if len(f.points) >= 2:
                 pts = f.points if len(f.points) <= 4 else f.points[-4:]
@@ -271,9 +273,13 @@ async def visit_brief_stream(brain: HavenBrain, visit_id: str) -> AsyncIterator[
 
 
 def _keep_true(part: dict, allowed: set[str], ctx: Context) -> dict:
-    """Drop model lines that quote numbers the facts do not contain."""
+    """Check model text independently from the code-written visit facts."""
+    readings = ReadingCheck(ctx.facts)
+
     def ok(line: str) -> bool:
-        return not number_mismatches(line, allowed, ctx.facts, skip_questions=False)
+        return (safe_summary(line) and not readings.mismatch(line) and not diagnosis_phrases(line)
+                and not number_mismatches(line, allowed, ctx.facts, skip_questions=False)
+                and not direction_mismatches(line, ctx.facts) and not shape_mismatches(line, ctx.facts))
 
     summary = str(part.get("summary") or "").replace("—", ",").strip()
     questions = [str(q).replace("—", ",").strip() for q in part.get("questions") or [] if str(q).strip()]

@@ -255,14 +255,32 @@ def _exif_date(path: Path) -> str | None:
 __all__ = ["ImageImporter", "hint"]
 
 
+def inspect_page(img):
+    """One fast text pass. Return the same orientation to the model.
+
+    Decoding and OCR errors must reach chat so it can stop instead of
+    answering from an unrelated profile. A real photo without document
+    text is a different result.
+    """
+    if not ocr.available():
+        raise ImportProblem("The on-device text reader is unavailable.")
+    res = ocr.recognise(ocr.flatten_page(img))
+    quarter = round(res.text_angle / 90) * 90 % 360
+    if quarter:
+        turned = img.rotate(-quarter, expand=True)
+        second = ocr.recognise(ocr.flatten_page(turned))
+        if len(second.lines) >= len(res.lines) and second.chars >= 0.8 * res.chars:
+            img, res = turned, second
+    has_text = (res.chars >= DOC_MIN_CHARS and len(res.lines) >= DOC_MIN_LINES) or _readable(res.lines)
+    if not has_text:
+        return img, None, ""
+    return img, labtext.patient_hint(labtext.parse_report(res.text)), res.text
+
+
 def who_is_on(image: bytes | str | Path, *, workdir: Path | None = None,
               cancel=None) -> tuple[PatientHint | None, bool]:
-    """Who a picture names, and whether it shows document text at all, from the same fast
-    text-reader pass an import makes (no model): (PatientHint | None, has_document_text).
-
-    For brain: a photo attached in chat is checked before anyone explains it as the asker's.
-    Takes image bytes or a path (JPG, PNG, HEIC, any EXIF rotation, a page photographed
-    sideways). Safe from a thread; never raises (any failure gives ``(None, False)``)."""
+    """Best-effort identity hint for the import queue. Chat calls
+    inspect_page directly so a decoder failure is never treated as a photo."""
     try:
         with tempfile.TemporaryDirectory(prefix="haven-who-", dir=workdir) as tmp:
             if isinstance(image, (bytes, bytearray)):
@@ -271,18 +289,8 @@ def who_is_on(image: bytes | str | Path, *, workdir: Path | None = None,
             else:
                 src = Path(image)
             img = load_image(src, Path(tmp), cancel)
-            if not ocr.available():
-                return None, False
-            res = ocr.recognise(ocr.flatten_page(img))
-            quarter = round(res.text_angle / 90) * 90 % 360
-            if quarter:  # sideways or upside down: read it the right way up
-                r2 = ocr.recognise(ocr.flatten_page(img.rotate(-quarter, expand=True)))
-                if len(r2.lines) >= len(res.lines) and r2.chars >= 0.8 * res.chars:
-                    res = r2
-            has_text = (res.chars >= DOC_MIN_CHARS and len(res.lines) >= DOC_MIN_LINES) or _readable(res.lines)
-            if not has_text:
-                return None, False
-            return labtext.patient_hint(labtext.parse_report(res.text)), True
-    except Exception:  # noqa: BLE001 - a check for brain must never break an answer
-        log.exception("could not read who the picture names")
+            _, patient, text = inspect_page(img)
+            return patient, bool(text)
+    except Exception:
+        log.info("could not read who the picture names")
         return None, False

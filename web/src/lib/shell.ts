@@ -4,6 +4,9 @@
 
 type ShellMessage =
   | { type: "openFiles"; member_id?: string | null }
+  | { type: LocalSource; member_id: string }
+  | ({ type: "sendVisit" } & VisitSelection)
+  | { type: "clearTransfers" | "openSample" | "closeSample" }
   | { type: "print"; url?: string }
   | { type: "authenticate"; reason: string }
   | { type: "resetPasscode"; member_id: string; reason?: string }
@@ -46,6 +49,53 @@ export async function openFilesNative(memberId?: string | null): Promise<{ paths
   if (!hasShell()) return null;
   const r = (await post({ type: "openFiles", member_id: memberId ?? null })) as { paths?: string[]; imported?: number; refused?: RefusedPath[] } | undefined;
   return { paths: r?.paths ?? [], imported: r?.imported ?? 0, refused: r?.refused ?? [] };
+}
+
+export type LocalSource = "receiveHealth" | "reportFolder";
+
+type VisitSelection = {
+  member_id: string;
+  record_ids: string[];
+  include_name: boolean;
+  include_provider: boolean;
+  questions: string[];
+};
+
+export async function sendVisit(selection: VisitSelection): Promise<{ message?: string; error?: string }> {
+  if (!supportsSource("sendVisit")) return { error: "Open the report in the latest Haven Mac app." };
+  const result = await post({ type: "sendVisit", ...selection });
+  return result && typeof result === "object"
+    ? result as { message?: string; error?: string }
+    : { error: "Haven couldn’t open the transfer. Please try again." };
+}
+
+export function clearTransfers() {
+  if (supportsSource("sendVisit")) void post({ type: "clearTransfers" });
+}
+
+type Capability = LocalSource | "sendVisit" | "openSample" | "closeSample";
+
+export function openSample() {
+  if (supportsSource("openSample")) void post({ type: "openSample" });
+}
+
+export function closeSample() {
+  if (supportsSource("closeSample")) void post({ type: "closeSample" });
+}
+
+/** Browser-only sessions and older Mac builds may lack these capabilities. */
+export function supportsSource(source: Capability): boolean {
+  const shell = (window as Window & { havenShell?: Partial<Record<Capability, boolean>> }).havenShell;
+  return hasShell() && shell?.[source] === true;
+}
+
+export async function chooseSource(type: LocalSource, memberId: string): Promise<{ message?: string; error?: string }> {
+  if (!supportsSource(type)) return { error: "Open Add a record in the latest Haven Mac app." };
+  const reply = await post({ type, member_id: memberId });
+  if (reply === null) return {}; // canceled the folder picker
+  return reply && typeof reply === "object"
+    ? reply as { message?: string; error?: string }
+    : { error: "Haven couldn’t open that source. Please try again." };
 }
 
 /** Files opened with Haven (Open With, the Dock, folders dropped on the window) waiting for

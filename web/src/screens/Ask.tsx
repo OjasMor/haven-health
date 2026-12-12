@@ -3,16 +3,16 @@
 // with source chips, the answer card, and the second-look mark.
 
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { api, fileUrl } from "../api/client";
-import { chipFromImport, AttachButton, AttachmentChips, attachmentWords, pastedFiles, takeHandoff, useChatAttachments, whoseRecords, type ChatAttachment } from "../components/Attach";
-import type { AnswerCard, Conversation, Emergency, Import, Member, Message, SecondLook, SourceRef, Suggestion, Visit } from "../api/types";
+import { ApiError, api, fileUrl } from "../api/client";
+import { chipFromImport, AttachButton, AttachmentChips, attachmentWords, pastedFiles, AttachmentImage, useChatAttachments, whoseRecords, type ChatAttachment } from "../components/Attach";
+import type { AnswerCard, Conversation, Emergency, Import, Member, Message, SecondLook, SourceRef, Suggestion } from "../api/types";
 import { FOCUS_ASK_EVENT } from "../app/Frame";
 import { footerLine, useApp } from "../app/state";
-import { AnswerBody, AnswerCardView, EmergencyCard, SecondLookMark, useChipContext } from "../components/Answer";
+import { AnswerBody, AnswerCardView, AnswerSources, EmergencyCard, SecondLookMark, useChipContext } from "../components/Answer";
 import { Avatar, FamilyGlyph, WhoSwitcher } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Button, IconButton, Notice, Working } from "../components/ui";
-import { firstName, isoDate, possessive, shortDate, today, whenShort } from "../lib/format";
+import { firstName, whenShort } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
 import { navigate, type Route } from "../lib/router";
 import { UnlockCard } from "./Family";
@@ -20,7 +20,7 @@ import { GettingReady } from "../components/GettingReady";
 
 interface Turn {
   key: string;
-  user: { content: string; attachments: ChatAttachment[] };
+  user: { content: string; attachments: ChatAttachment[]; labIds?: string[] };
   answer: LiveAnswer;
 }
 
@@ -28,6 +28,8 @@ interface LiveAnswer {
   emergency: Emergency | null;
   sources: SourceRef[];
   member: Member | null;
+  answeredFor?: string | null;
+  model?: string | null;
   status: string | null;
   text: string;
   summary: AnswerCard | null;
@@ -78,6 +80,7 @@ export function fromSaved(messages: Message[]): Turn[] {
         key: m.id,
         user: {
           content: m.content,
+          labIds: m.sources?.flatMap((s) => s.kind === "lab" && s.record_id ? [s.record_id] : []),
           attachments: m.attachments.map((id) => ({ key: id, kind: "image", name: "Photo", url: fileUrl(id), file_id: id, import_id: null, state: "ready", member: "" })),
         },
         answer: { ...blank(), emergency: m.emergency ?? null, done: true },
@@ -92,6 +95,8 @@ export function fromSaved(messages: Message[]): Turn[] {
         text: m.content,
         summary: m.summary ?? null,
         secondLook: m.second_look ?? null,
+        answeredFor: m.answered_for ?? null,
+        model: m.model,
         done: true,
       };
       if (last && !last.answer.text) last.answer = a;
@@ -161,7 +166,6 @@ function AnswerView({
   streaming,
   memberId,
   onRetry,
-  onAddToVisit,
   onAskInstead,
   onSendNow,
 }: {
@@ -169,7 +173,6 @@ function AnswerView({
   streaming: boolean;
   memberId: string | null;
   onRetry?: () => void;
-  onAddToVisit: (qs: string[]) => Promise<boolean>;
   /** Ask the same question again about the person it was sent about (keep_member). */
   onAskInstead?: () => void;
   /** Stop waiting for the attached page and ask now. */
@@ -178,8 +181,8 @@ function AnswerView({
   const ctx = useChipContext(a.sources);
   const { memberById, refreshMembers } = useApp();
   const m = a.member ?? memberById(memberId) ?? null;
-  const who = m ? (m.relation?.toLowerCase() === "me" ? "your" : possessive(firstName(m.name))) : undefined;
-  const showWorking = streaming && !a.text && !a.error;
+  const immediate = a.emergency?.level === "emergency";
+  const showWorking = !immediate && streaming && !a.text && !a.error;
   // Haven answered about someone other than the person asked about (brain: the first
   // context's member, and an "Answering about …" status).
   const asked = a.askedFor === undefined ? undefined : memberById(a.askedFor);
@@ -189,6 +192,7 @@ function AnswerView({
   return (
     <div className="turn-answer">
       {a.emergency ? <EmergencyCard e={a.emergency} /> : null}
+      {a.secondLook?.verdict === "recheck" ? <SecondLookMark look={a.secondLook} /> : null}
       {switched ? (
         <p className="turn-switched" role="status">
           <Icon name="person" size={15} />
@@ -216,13 +220,13 @@ function AnswerView({
         </div>
       ) : null}
       {/* Statuses keep coming after the first words (L12): a quiet line under what is shown. */}
-      {streaming && a.text && a.status ? (
+      {!immediate && streaming && a.text && a.status ? (
         <div className="turn-status">
           <Working key={a.status.replace(/\d+%/, "")}>{a.status}</Working>
         </div>
       ) : null}
-      {a.summary ? <AnswerCardView card={a.summary} onAddToVisit={onAddToVisit} /> : null}
-      {a.secondLook ? <SecondLookMark look={a.secondLook} who={who} /> : null}
+      {!immediate && a.summary ? <AnswerCardView card={a.summary} visitFor={a.member?.id ?? a.answeredFor ?? null} /> : null}
+      {a.secondLook?.verdict === "ok" ? <SecondLookMark look={a.secondLook} /> : null}
       {a.stopped ? <p className="soft small turn-stopped">Stopped. Ask again whenever you like.</p> : null}
       {a.error && a.errorCode === "locked" && m ? (
         // The unlock prompt itself, under any emergency card that came first.
@@ -244,22 +248,8 @@ function AnswerView({
           {a.errorCode === "locked" && a.emergency ? `${a.error} The steps above do not need it.` : a.error}
         </Notice>
       ) : null}
-      {a.sources.length && a.done && !streaming && a.text ? (
-        <details className="sources">
-          <summary>
-            Based on {a.sources.length} {a.sources.length === 1 ? "source" : "sources"}
-          </summary>
-          <ul>
-            {a.sources.map((s, i) => (
-              <li key={i}>
-                <button type="button" onClick={() => ctx.onOpen(s.reference_id ? "ref" : "record", (s.record_id ?? s.reference_id)!, s.label)}>
-                  {s.label}
-                  {s.date ? <span className="soft"> {shortDate(s.date)}</span> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </details>
+      {a.done && !streaming && !a.error && !a.stopped && a.text ? (
+        <AnswerSources ctx={ctx} model={a.model} look={a.secondLook} />
       ) : null}
     </div>
   );
@@ -325,7 +315,7 @@ function Composer({
   onStop: () => void;
   attachments: ChatAttachment[];
   onRemove: (key: string) => void;
-  onFiles: (files: File[]) => void;
+  onFiles?: (files: File[]) => void;
   busy: boolean;
   initial: string;
 }) {
@@ -368,7 +358,7 @@ function Composer({
     >
       <AttachmentChips items={attachments} onRemove={onRemove} />
       <div className="composer-row">
-        <AttachButton onFiles={onFiles} />
+        {onFiles && <AttachButton onFiles={onFiles} />}
         <label htmlFor="composer" className="sr-only">
           Your question
         </label>
@@ -383,7 +373,7 @@ function Composer({
             const files = pastedFiles(e);
             if (files.length) {
               e.preventDefault();
-              onFiles(files);
+              onFiles?.(files);
             }
           }}
           placeholder={streaming ? "Haven is answering…" : "Ask a question, or describe what's going on…"}
@@ -407,8 +397,9 @@ function Composer({
 export function Ask({ route }: { route: Route }) {
   const { members, focusId, memberById, status, download, toast, settings } = useApp();
   const convId = route.path[1] ?? null;
-  const q = route.query.get("q") ?? "";
-  const autoSend = route.query.get("send") === "1";
+  const q = route.question?.text ?? route.query.get("q") ?? "";
+  // Only an action in this window can send. A pasted link may prefill a draft.
+  const autoSend = route.question?.send === true;
   const [memberId, setMemberId] = useState<string | null>(route.query.get("member") ?? focusId);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [loading, setLoading] = useState(false);
@@ -429,26 +420,29 @@ export function Ask({ route }: { route: Route }) {
 
   // Load a saved conversation (unless it is the one we are streaming into).
   useEffect(() => {
-    if (!convId) {
-      // A ref, not state: an effect re-run (StrictMode in development) must not wipe the
-      // question that is being sent right now.
-      if (!sendingRef.current) setTurns([]);
-      ownConv.current = null;
-      return;
-    }
-    if (ownConv.current === convId) return;
+    if (convId && ownConv.current === convId) return;
+    // StrictMode can repeat an initial effect while a new chat is being created.
+    if (!convId && sendingRef.current && !ownConv.current) return;
     ownConv.current = null;
     ctrl.current?.abort();
-    setLoading(true);
+    ctrl.current = null;
+    sendingRef.current = false;
+    setTurns([]);
+    setStreaming(false);
     setLoadError(null);
+    setLoading(!!convId);
+    if (!convId) return;
+    const request = new AbortController();
     api
-      .conversation(convId)
+      .conversation(convId, request.signal)
       .then((d) => {
+        if (request.signal.aborted) return;
         setTurns(fromSaved(d.messages));
         // Files added with earlier questions: show their chips again ("Added … to …'s records").
         d.messages.forEach((m) => {
           if (m.role !== "user" || !m.import_ids?.length) return;
           void Promise.all(m.import_ids.map((iid) => api.import(iid).catch(() => null))).then((imps) => {
+            if (request.signal.aborted) return;
             const chips: ChatAttachment[] = imps
               .filter((x): x is NonNullable<typeof x> => !!x)
               .map((imp) => ({
@@ -474,8 +468,9 @@ export function Ask({ route }: { route: Route }) {
         });
         if (d.conversation.member_id !== undefined) setMemberId(d.conversation.member_id ?? null);
       })
-      .catch((e) => setLoadError(errorWords(toApiError(e))))
-      .finally(() => setLoading(false));
+      .catch((e) => { if (!request.signal.aborted) setLoadError(errorWords(toApiError(e))); })
+      .finally(() => { if (!request.signal.aborted) setLoading(false); });
+    return () => request.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId]);
 
@@ -496,19 +491,41 @@ export function Ask({ route }: { route: Route }) {
   }, []);
 
   const send = useCallback(
-    async (content: string, given?: ChatAttachment[], keepMember?: boolean) => {
+    async (content: string, given?: ChatAttachment[], keepMember?: boolean, labIds?: string[]) => {
+      if (sendingRef.current) return;
       const list = (given ?? att.items).filter((a) => a.state === "ready");
-      const files = list.filter((a) => a.kind === "image" && a.file_id);
-      const records = list.filter((a) => a.kind === "record" && a.import_id);
+      const files = list.filter((a) => a.kind === "image" && (a.file_id || a.draft));
+      const records = list.filter((a) => a.kind === "record" && (a.import_id || a.draft));
+      const patchAttachment = (key: string, patch: Partial<ChatAttachment>) => {
+        setTurns((ts) => ts.map((turn, i) => i !== ts.length - 1 ? turn : {
+          ...turn, user: { ...turn.user, attachments: turn.user.attachments.map((item) =>
+            item.key === key ? { ...item, ...patch } : item) },
+        }));
+      };
       att.clear();
       stick.current = true;
       pinned.current = false;
-      setTurns((ts) => [...ts, { key: `t${Date.now()}`, user: { content, attachments: list }, answer: { ...blank(), askedFor: memberId } }]);
+      setTurns((ts) => [...ts, { key: `t${Date.now()}`, user: { content, attachments: list, labIds }, answer: { ...blank(), askedFor: memberId } }]);
       setStreaming(true);
       sendingRef.current = true;
       const ac = new AbortController();
       ctrl.current = ac;
       try {
+        // An attached scan can take minutes. Check the words immediately
+        // and let the full answer stream run without that wait on any alert.
+        skipWait.current = false;
+        if (records.length || files.some(f => f.draft)) {
+          const alert = await api.screenBeforeWait({ content, member_id: memberId, keep_member: keepMember }, ac.signal)
+            .catch(() => undefined);
+          if (ctrl.current !== ac) return;
+          if (alert !== null) skipWait.current = true; // on failure go straight to the regular screen too
+          if (alert) {
+            patchLast((a) => ({ ...a, emergency: worse(a.emergency, alert) }));
+            stick.current = false;
+            pinned.current = true;
+          }
+        }
+        if (ac.signal.aborted) return;
         let id = convId;
         if (!id) {
           // A locked profile cannot own a new conversation yet, but the words must still reach
@@ -517,6 +534,7 @@ export function Ask({ route }: { route: Route }) {
             if (toApiError(e).code === "locked" && memberId) return api.createConversation({ member_id: null });
             throw e;
           });
+          if (ctrl.current !== ac || ac.signal.aborted) return;
           id = c.id;
           ownConv.current = id;
           navigate(`/ask/${id}`, undefined, true);
@@ -526,31 +544,51 @@ export function Ask({ route }: { route: Route }) {
         // Files added with the question are read into the records first, so the answer can use them.
         // Hold the question while the attached page is read, so the answer can be about it;
         // say how long, and let the person send now instead (QA: 70 s of "Reading…").
-        skipWait.current = false;
+        const importIds: string[] = [];
         for (const r of records) {
+          if (ctrl.current !== ac || ac.signal.aborted) return;
+          let importId = r.import_id;
+          if (!importId && r.draft) {
+            patchLast((a) => ({ ...a, status: `Adding ${r.name} to ${r.member} records…` }));
+            const imports = await api.importFiles([r.draft], memberId, ac.signal);
+            if (ctrl.current !== ac || ac.signal.aborted) return;
+            if (!imports.length) throw new ApiError(400, "import", "This file could not be added.");
+            window.dispatchEvent(new Event("haven:imports-added"));
+            importId = imports[0]!.id;
+            patchAttachment(r.key, { import_id: importId, draft: undefined, ...chipFromImport(imports[0]!) });
+          }
+          if (!importId) continue;
+          importIds.push(importId);
+          if (skipWait.current) continue;
           const started = Date.now();
           let last: Import | null = null;
           while (!ac.signal.aborted && !skipWait.current && Date.now() - started < 180_000) {
-            const imp = await api.import(r.import_id!).catch(() => null);
+            const imp = await api.import(importId).catch(() => null);
+            if (ctrl.current !== ac) return;
             last = imp ?? last;
             if (!imp || !["queued", "reading"].includes(imp.status)) break;
             const eta = /about [^.…]+/i.exec(imp.message ?? "")?.[0];
             patchLast((a) => ({ ...a, waitingFor: r.name, status: `Reading ${r.name} carefully before answering, ${eta ?? "usually about a minute"}.` }));
             await new Promise((res) => setTimeout(res, 1000));
           }
+          if (ctrl.current !== ac) return;
           patchLast((a) => ({ ...a, waitingFor: null, status: null }));
           // The chip in the conversation says where the file really is now.
-          if (last) {
-            const patch = chipFromImport(last);
-            setTurns((ts) =>
-              ts.map((t, i) =>
-                i === ts.length - 1 ? { ...t, user: { ...t.user, attachments: t.user.attachments.map((x) => (x.key === r.key ? { ...x, ...patch } : x)) } } : t,
-              ),
-            );
+          if (last) patchAttachment(r.key, chipFromImport(last));
+        }
+        const attachments: string[] = [];
+        for (const file of files) {
+          if (ctrl.current !== ac || ac.signal.aborted) return;
+          if (file.file_id) attachments.push(file.file_id);
+          else if (file.draft) {
+            const uploaded = await api.upload(file.draft, ac.signal);
+            if (ctrl.current !== ac || ac.signal.aborted) return;
+            attachments.push(uploaded.file_id);
+            patchAttachment(file.key, { file_id: uploaded.file_id, draft: undefined, url: fileUrl(uploaded.file_id) });
           }
         }
-        const importIds = records.map((r) => r.import_id!);
-        for await (const ev of api.ask(id, { content, attachments: files.map((f) => f.file_id!), member_id: memberId, import_ids: importIds, ...(keepMember ? { keep_member: true } : {}) }, ac.signal)) {
+        for await (const ev of api.ask(id, { content, attachments, member_id: memberId, import_ids: importIds, ...(labIds?.length ? { lab_ids: labIds } : {}), ...(keepMember ? { keep_member: true } : {}) }, ac.signal)) {
+          if (ctrl.current !== ac) return;
           switch (ev.event) {
             case "emergency": {
               // It can come twice: the instant rule check, then the model's check before any
@@ -588,23 +626,32 @@ export function Ask({ route }: { route: Route }) {
               patchLast((a) => ({ ...a, secondLook: ev.data, checking: false }));
               break;
             case "done":
-              patchLast((a) => ({ ...a, done: true, checking: false }));
+              patchLast((a) => ({ ...a, model: ev.data.model, done: true, checking: false }));
               break;
             case "error":
-              patchLast((a) => ({ ...a, error: ev.data.message, errorCode: ev.data.code ?? null, done: true, checking: false }));
+              patchLast((a) => ({
+                ...a, error: ev.data.message, errorCode: ev.data.code ?? null, done: true, checking: false,
+                ...(["incomplete", "locked"].includes(ev.data.code ?? "") ? { text: "", sources: [], summary: null, secondLook: null } : {}),
+              }));
               break;
           }
         }
-        if (ac.signal.aborted) patchLast((a) => ({ ...a, stopped: !a.done, done: true, checking: false }));
-        convs.reload();
+        if (ctrl.current === ac) convs.reload();
       } catch (e) {
-        if (ac.signal.aborted) patchLast((a) => ({ ...a, stopped: true, done: true, checking: false }));
-        else patchLast((a) => ({ ...a, error: errorWords(toApiError(e)), done: true }));
+        if (ctrl.current === ac && !ac.signal.aborted) {
+          patchLast((a) => a.done ? a : ({
+            ...a, text: "", sources: [], summary: null, secondLook: null,
+            error: errorWords(toApiError(e)), done: true, checking: false,
+          }));
+        }
       } finally {
-        setStreaming(false);
-        sendingRef.current = false;
-        ctrl.current = null;
-        pinned.current = false;
+        if (ctrl.current === ac) {
+          if (ac.signal.aborted) patchLast((a) => ({ ...a, stopped: !a.done, done: true, checking: false }));
+          setStreaming(false);
+          sendingRef.current = false;
+          ctrl.current = null;
+          pinned.current = false;
+        }
       }
     },
     [att, convId, memberId, patchLast, convs],
@@ -612,11 +659,11 @@ export function Ask({ route }: { route: Route }) {
 
   // Arriving from Today with a question: ask it at once.
   useEffect(() => {
-    const handed = takeHandoff();
+    const handed = route.question?.attachments ?? [];
     if (autoSend && q && !sentAuto.current && !convId) {
       sentAuto.current = true;
       navigate("/ask", { member: memberId }, true);
-      void send(q, handed);
+      void send(q, handed, false, route.question?.labIds);
     } else if (handed.length) {
       att.setItems(handed);
     }
@@ -637,30 +684,6 @@ export function Ask({ route }: { route: Route }) {
 
   const onFiles = att.add;
 
-  const onAddToVisit = useCallback(
-    async (qs: string[]) => {
-      if (!memberId) {
-        toast("Choose who this is about first, then add it to their visit.");
-        return false;
-      }
-      const visits = await api.visits(memberId).catch(() => [] as Visit[]);
-      const todayIso = isoDate(today());
-      const v = visits.filter((x) => (x.visit_date ?? "9999") >= todayIso).sort((a, b) => (a.visit_date ?? "").localeCompare(b.visit_date ?? ""))[0];
-      if (!v) {
-        toast(`No visit is booked for ${firstName(memberById(memberId)?.name)} yet.`, {
-          label: "Add a visit",
-          run: () => navigate("/visits", { new: "1", member: memberId }),
-        });
-        return false;
-      }
-      const existing = v.questions ?? [];
-      await api.updateVisit(v.id, { questions: [...existing, ...qs.filter((x) => !existing.includes(x))] });
-      toast(`Added to ${v.title}, ${shortDate(v.visit_date)}`, { label: "Open", run: () => navigate(`/visits/${v.id}`) });
-      return true;
-    },
-    [memberId, memberById, toast],
-  );
-
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
@@ -672,7 +695,7 @@ export function Ask({ route }: { route: Route }) {
   // dropped them, and the answer then ignored the page).
   const lastTurn = [...turns].reverse().find((t) => t.user.content);
   const lastUser = lastTurn?.user.content;
-  const askAgain = () => lastTurn && void send(lastTurn.user.content, lastTurn.user.attachments);
+  const askAgain = () => lastTurn && void send(lastTurn.user.content, lastTurn.user.attachments, false, lastTurn.user.labIds);
   // Delete with Undo: hidden at once, deleted when the toast goes (QA).
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const deleteConv = (c: Conversation) => {
@@ -706,7 +729,7 @@ export function Ask({ route }: { route: Route }) {
     navigate("/ask", memberId ? { member: memberId } : undefined);
   };
 
-  const notReady = !status.ready && download && download.state !== "done";
+  const notReady = !status.ready;
   const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 1180px)").matches);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 1180px)");
@@ -773,8 +796,8 @@ export function Ask({ route }: { route: Route }) {
                       {t.user.attachments.length ? (
                         <div className="turn-user-files">
                           {t.user.attachments.map((a) =>
-                            a.url ? (
-                              <img key={a.key} src={a.url} alt={a.name} />
+                            a.kind === "image" && (a.url || a.draft) ? (
+                              <AttachmentImage key={a.key} item={a} alt={a.name} />
                             ) : (
                               <span key={a.key} className="attach-chip is-ready is-record">
                                 <Icon name="checkCircle" size={15} />
@@ -791,7 +814,6 @@ export function Ask({ route }: { route: Route }) {
                     a={t.answer}
                     streaming={isLast && streaming}
                     memberId={memberId}
-                    onAddToVisit={onAddToVisit}
                     onRetry={isLast && !streaming && lastUser ? askAgain : undefined}
                     onAskInstead={isLast && !streaming && t.user.content ? () => void send(t.user.content, t.user.attachments, true) : undefined}
                     onSendNow={isLast && streaming ? () => (skipWait.current = true) : undefined}
@@ -812,8 +834,8 @@ export function Ask({ route }: { route: Route }) {
         <div className="ask-bottom">
           {notReady ? (
             <div className="ask-ready-note">
-              <GettingReady what="answers" compact />
-              <p className="soft small">Emergencies are still recognised now.</p>
+              {download ? <GettingReady what="answers" compact /> : <p>For answers, <a href="#/settings/advanced">set up a local model</a>.</p>}
+              <p className="soft small">Haven checks for some warning signs. In an emergency, call for help now.</p>
             </div>
           ) : null}
           <Composer
@@ -822,8 +844,8 @@ export function Ask({ route }: { route: Route }) {
             onStop={() => ctrl.current?.abort()}
             attachments={att.items}
             onRemove={att.remove}
-            onFiles={(f) => void onFiles(f)}
-            busy={att.busy}
+            onFiles={status.sample ? undefined : (f) => void onFiles(f)}
+            busy={att.busy || loading || !!loadError}
             initial={autoSend ? "" : q}
           />
           <p className="ask-foot">

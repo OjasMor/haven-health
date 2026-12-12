@@ -2,7 +2,7 @@
 // not a dashboard: one series, a soft usual-range band, a 2 px line, ringed dots, and
 // "something to discuss" in --discuss (never red). Numbers come from the records.
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Flag, LabPoint } from "../api/types";
 import { flagWords, formatValue, isDiscuss, pairValue, parseDate, rangeText, shortDate, unitGap } from "../lib/format";
 import { band, chartDomain, linePath, nearestIndex, niceTicks, position, rangeDomain, relation } from "../lib/range";
@@ -91,13 +91,15 @@ export function Sparkline({
   );
 }
 
-function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T>(null);
   const [w, setW] = useState(640);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(([entry]) => setW(Math.max(280, Math.floor(entry!.contentRect.width))));
+    const measure = (size: number) => setW(Math.max(240, Math.floor(size)));
+    measure(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) => measure(entry!.contentRect.width));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -212,7 +214,7 @@ export function TrendChart({
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    setActive(nearestIndex(xs, e.clientX - rect.left));
+    if (rect.width) setActive(nearestIndex(xs, (e.clientX - rect.left) * width / rect.width));
   };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -239,6 +241,7 @@ export function TrendChart({
       <svg
         width={width}
         height={height}
+        viewBox={`0 0 ${width} ${height}`}
         onPointerMove={onMove}
         onPointerLeave={() => setActive(null)}
         onClick={() => act && onOpen?.(act)}

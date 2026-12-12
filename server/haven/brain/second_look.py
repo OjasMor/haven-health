@@ -22,14 +22,14 @@ from dataclasses import dataclass
 
 from haven.brain import checks
 from haven.brain.context import LabFact
-from haven.brain.stream import medicine_issue
+from haven.brain.guard import medicine_issue, safe_summary
 from haven.contracts import ChatMessage, Emergency, SecondLook
 
 SYSTEM = """You check a draft answer from a family health app before the family reads it. You see the question, the facts the app was given, and the draft. Most drafts are fine: answer "ok" unless one of these four problems is clearly in the draft.
 
 1. NUMBER: a number about a result or measurement that differs from the facts, or a result described the wrong way round (the facts say above the usual range and the draft says normal or within range; the facts say lower and the draft says higher).
 2. EMERGENCY: the question describes an emergency happening now (for example chest pain with breathlessness, stroke signs, severe trouble breathing, a severe allergic reaction, an overdose, thoughts of suicide, a fever in a baby under 3 months, a seizure) and the draft does not tell them to get help now.
-3. MEDICINE: the draft tells the family to start, stop, skip or change a prescription medicine or its dose, or gives a dose number for a medicine.
+3. MEDICINE: the draft recommends taking, using, continuing, stopping or changing a medicine or supplement, approves an alternative, or gives a dose number. Include nonprescription products.
 4. DIAGNOSIS: the draft states a diagnosis as certain ("You have pneumonia") when no record shows it.
 
 Never flag:
@@ -162,6 +162,6 @@ def parse_review(text: str | None, *, draft: str, facts: list[LabFact] = (),
     elif category == "DIAGNOSIS":
         if "[[record:" in line or checks._HEDGE.search(re.sub(r"\[\[[^\]]+\]\]", "", sentence)):
             return drop("cited or already hedged")
-    if not note:
+    if not note or not safe_summary(note):
         note = "Something in this answer may not match the records. Check it before relying on it."
     return Review(SecondLook(verdict="recheck", note=note), category, sentence)

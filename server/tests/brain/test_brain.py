@@ -68,6 +68,7 @@ def test_answer_stream_shape_and_persistence(family) -> None:
     assert [m.role for m in detail.messages] == ["user", "assistant"]
     assistant = detail.messages[1]
     assert assistant.summary is not None and assistant.sources
+    assert events[-1].data.model == assistant.model == "fake-doctor"
     assert "haven-card" not in assistant.content
     assert detail.conversation.title  # set from the first message (and refined by the model)
 
@@ -91,7 +92,7 @@ def test_emergency_comes_first_even_without_a_model(family) -> None:
     conv, events = _answer(v, FakeModelManager(available=False), people["Rosa"],
                            "Mum's face is drooping on one side and her speech is slurred")
     assert events[0].event == "emergency" and events[0].data.call == "911"
-    assert events[-1].event == "error" and "getting ready" in events[-1].data.message
+    assert events[-1].event == "done" and not any(e.event == "status" for e in events)
     user = v.get_conversation(conv.id).messages[0]
     assert user.emergency is not None and user.emergency.rule == "stroke"
 
@@ -100,7 +101,7 @@ def test_emergency_floors_the_card(family) -> None:
     v, people = family
     conv, events = _answer(v, FakeModelManager(), people["Lucy"], "she can't breathe and her lips are blue")
     card = next(e.data for e in events if e.event == "summary")
-    assert card.care == "now" and card.call == "911"  # the fake model said "routine"
+    assert card.care == "now" and card.call == "911"
 
 
 def test_model_backstop_catches_what_the_rules_miss(family) -> None:
@@ -158,6 +159,32 @@ def test_second_look_model_verdict_is_used(family) -> None:
     assert any(c["method"] == "chat" and "DRAFT ANSWER" in c["messages"][-1].content for c in doctor.calls)
 
 
+def test_source_list_and_model_review_are_traceable_on_reload(family) -> None:
+    from haven.contracts import SettingsPatch
+
+    class Reviewing(FakeModelClient):
+        async def chat(self, messages, **kwargs):
+            result = await super().chat(messages, **kwargs)
+            if "DRAFT ANSWER" in messages[-1].content:
+                return result.model_copy(update={"content": "VERDICT: ok", "model": "actual-reviewer"})
+            return result
+
+    v, people = family
+    doctor = Reviewing(answer="Check the original report with your care team.")
+    models = FakeModelManager(doctor=doctor)
+    for enabled in (True, False):
+        v.update_settings(SettingsPatch(second_look=enabled))
+        conv, events = _answer(v, models, people["Elena"], "I have a headache")
+        saved = v.get_conversation(conv.id).messages[-1]
+        assert events[-1].event == "done" and events[-1].data.model == saved.model
+        assert saved.second_look.reviewer == ("actual-reviewer" if enabled else None)
+
+    # A thank-you without any citations must not acquire a list of unrelated
+    # chart results when the saved conversation is opened.
+    conv, events = _answer(v, models, people["Elena"], "thanks!")
+    assert not v.get_conversation(conv.id).messages[-1].sources
+
+
 def test_parse_verdict_and_title() -> None:
     assert parse_verdict("VERDICT: ok").verdict == "ok"
     r = parse_verdict("**VERDICT:** recheck\nNOTE: The LDL is 131 — not below 100.")
@@ -171,6 +198,21 @@ def test_casual_message_has_no_card(family) -> None:
     v, people = family
     _, events = _answer(v, FakeModelManager(), people["Elena"], "thanks!")
     assert "summary" not in [e.event for e in events] and "second_look" not in [e.event for e in events]
+
+
+def test_length_limit_cannot_publish_a_partial_answer_or_inferred_card(family) -> None:
+    from haven.contracts import StreamChunk
+
+    class CutOff(FakeModelClient):
+        async def stream(self, *args, **kwargs):
+            yield StreamChunk(kind="text", text="This is a partial answer. You should")
+            yield StreamChunk(kind="done", finish_reason="length")
+
+    v, people = family
+    conv, events = _answer(v, FakeModelManager(doctor=CutOff()), people["Elena"], "My knee aches")
+    assert events[-1].event == "error" and events[-1].data.code == "incomplete"
+    assert not any(e.event in ("summary", "done") for e in events)
+    assert [m.role for m in v.get_conversation(conv.id).messages] == ["user"]
 
 
 def test_thinking_never_reaches_the_screen(family) -> None:
@@ -479,6 +521,9 @@ def test_urgent_card_upgraded_by_model_comes_before_tokens(family) -> None:
                         "Her asthma is bad tonight and the inhaler isn't helping much, she can still talk")
     cards = [e.data for e in events if e.event == "emergency"]
     assert [c.level for c in cards] == ["urgent", "emergency"]
+    assert len(doctor.calls) == 1  # the backstop, never an answer after the upgrade
+    assert not any(e.event == "second_look" for e in events)
+    assert "can’t safely assess" in "".join(e.data.text for e in events if e.event == "token")
     _assert_order(events)
 
 
@@ -514,7 +559,7 @@ def test_http_locked_profile_streams_the_emergency(api) -> None:
 def test_no_model_emergency_is_saved_on_the_user_message(family) -> None:
     v, people = family
     conv, events = _answer(v, FakeModelManager(available=False), None, "blue lips baby")
-    assert events[0].event == "emergency" and events[-1].event == "error"
+    assert events[0].event == "emergency" and events[-1].event == "done"
     assert v.get_conversation(conv.id).messages[0].emergency is not None
 
 
@@ -543,8 +588,8 @@ def test_brief_status_stale_edited_and_kept_edits(api) -> None:
     assert "Is my dose right?" in c.get(f"/api/visits/{visit['id']}").json()["brief_md"]
 
 
-def test_backstop_card_survives_a_failed_answer(family) -> None:
-    # Lead, 2026-12-08: backstop fires, generation raises, the reload still shows the card.
+def test_backstop_ends_generation_and_keeps_the_card_even_with_broken_stream(family) -> None:
+    # The triage call works, but trying to generate medical prose would fail.
     v, people = family
 
     class Breaks(FakeModelClient):
@@ -555,9 +600,10 @@ def test_backstop_card_survives_a_failed_answer(family) -> None:
     doctor = Breaks(json_response={"level": "emergency", "category": "overdose", "happening_now": True})
     conv, events = _answer(v, FakeModelManager(doctor=doctor), people["Daniel"],
                            "my brother took a heap of his sleeping stuff an hour ago")
-    assert [e.event for e in events if e.event in ("emergency", "error")] == ["emergency", "error"]
+    assert [e.event for e in events if e.event in ("emergency", "error", "done")] == ["emergency", "done"]
     msgs = v.get_conversation(conv.id).messages
-    assert len(msgs) == 1 and msgs[0].emergency.rule == "model:overdose"  # on the user message
+    assert len(msgs) == 2 and msgs[0].emergency.rule == "model:overdose"
+    assert msgs[1].summary.care == "now" and not msgs[1].model
 
 
 def test_backstop_card_is_saved_once_when_the_answer_succeeds(family) -> None:
@@ -659,6 +705,19 @@ def test_attached_page_leads_the_answer(family) -> None:
     assert "ATTACHED PAGE" in system and "144" in system and "never present an older result" in system
 
 
+def test_failed_report_never_falls_back_to_an_older_result(family) -> None:
+    v, people = family
+    member = people["Elena"]
+    imp = _attached_lab_report(v, member, status="failed")
+    conv = v.create_conversation(ConversationCreate(member_id=member.id))
+    v.stage_message_imports(conv.id, [imp.id])
+    doctor = FakeModelClient()
+    events = _collect(build_brain(v, FakeModelManager(doctor=doctor)).answer(
+        conv.id, "How is my cholesterol on this report?", (), member.id))
+    assert events[-1].event == "error" and "reports" in events[-1].data.message
+    assert not doctor.calls and not any(e.event in ("token", "summary") for e in events)
+
+
 def test_attached_page_still_reading_says_so(family, monkeypatch) -> None:
     import haven.brain.service as svc
 
@@ -702,7 +761,9 @@ def test_named_member_locked_says_so(family) -> None:
     # QA pass 5: a context event naming Lucy comes first, so the unlock card is Lucy's.
     assert [e.event for e in events] == ["context", "error"]
     assert events[0].data.member.id == lucy.id
-    assert events[1].data.message == "Lucy's profile is locked. Unlock it to ask about her."
+    # The locked notice must not reveal sex, age or other profile details.
+    assert events[0].data.member.sex is None and events[0].data.member.birth_date is None
+    assert events[1].data.message == "Lucy's profile is locked. Unlock it to continue."
     assert events[1].data.code == "locked"
 
 
@@ -1266,6 +1327,65 @@ def test_picture_with_no_document_text_goes_on_as_before(family) -> None:
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("failure", ["decode", "ocr"])
+def test_unreadable_photo_stops_before_using_records_and_retries(family, monkeypatch, failure) -> None:
+    from PIL import Image
+    from haven.importers import image
+
+    v, people = family
+    member = people["Elena"]
+    fid = v.add_file(b"simulated HEIC", original_name="report.heic", mime="image/heic").id
+    conv = v.create_conversation(ConversationCreate(member_id=member.id))
+    doctor = FakeModelClient()
+    brain = build_brain(v, FakeModelManager(doctor=doctor))
+    opened = []
+
+    def decode(*args):
+        opened.append(True)
+        if failure == "decode":
+            raise TimeoutError()
+        return Image.new("RGB", (24, 12))
+
+    def inspect(img):
+        if failure == "ocr":
+            raise RuntimeError()
+        return img, None, ""
+
+    monkeypatch.setattr(image, "load_image", decode)
+    monkeypatch.setattr(image, "inspect_page", inspect)
+    events = _collect(brain.answer(conv.id, "What do these results mean?", [fid], member.id))
+    assert events[-1].event == "error" and "JPEG or PNG" in events[-1].data.message
+    assert not any(e.event in ("token", "summary", "done") for e in events)
+    assert not doctor.calls and len(opened) == 1
+
+    failure = None
+    events = _collect(brain.answer(conv.id, "Try this photo again", [fid], member.id))
+    assert events[-1].event == "done" and len(opened) == 2
+    sent = next(c["images"] for c in doctor.calls if c["method"] == "stream")
+    assert len(sent) == 1 and sent[0].startswith(b"\x89PNG\r\n\x1a\n")
+    assert all(r.preview is None for r in brain._page_reads.values())
+
+
+def test_unreadable_photos_do_not_delay_immediate_help(family) -> None:
+    from haven.brain.picture_page import PageRead
+
+    v, people = family
+    events, doctor, calls, *_ = _ask_with_picture(
+        v, people["Elena"], PageRead(failed=True), "My face is drooping and I have slurred speech")
+    assert events[0].event == "emergency" and events[0].data.level == "emergency"
+    assert events[-1].event == "done" and not doctor.calls and not calls
+
+
+def test_photo_with_text_only_model_never_attempts_visual_advice(family) -> None:
+    from haven.brain.picture_page import PageRead
+
+    v, people = family
+    events, doctor, *_ = _ask_with_picture(
+        v, people["Elena"], PageRead(), "Is this rash normal?", doctor=FakeModelClient(vision=False))
+    assert events[-1].event == "error" and "see photos" in events[-1].data.message
+    assert not any(c["method"] == "stream" for c in doctor.calls)
+
+
 def _needs_text_reader():
     from haven.importers import ocr
 
@@ -1356,3 +1476,28 @@ def test_family_switch_found_by_the_model_says_whose_name_is_on_the_page(family,
     first = next(e.data.text for e in events if e.event == "token")
     assert f"The page you attached names {daniel.name}, so it is compared with Daniel's records" in first
     assert "no name on it" not in first
+
+
+@pytest.mark.parametrize("in_card", [True, False])
+def test_looping_answer_stops_early_and_never_creates_a_card(family, in_card):
+    from haven.contracts import StreamChunk
+
+    steps = []
+
+    class Loop(FakeModelClient):
+        async def stream(self, *args, **kwargs):
+            if in_card:
+                yield StreamChunk(kind="text", text='Check the result.\n' + chr(96) * 3 + 'haven-card\n{"watch_for": [')
+            for i in range(100):
+                steps.append(i)
+                for part in ("- The latest bo", "ttom num", "ber was 80 mmHg on November 24, 2026, ",
+                             "which is lower than the last one.\n"):
+                    yield StreamChunk(kind="text", text=part)
+            yield StreamChunk(kind="done", finish_reason="stop")
+
+    v, people = family
+    conv, events = _answer(v, FakeModelManager(doctor=Loop()), people["Rosa"], "How is her blood pressure?")
+    assert 2 <= len(steps) <= 4
+    assert events[-1].event == "error" and events[-1].data.code == "incomplete"
+    assert not any(e.event in ("done", "summary") for e in events)
+    assert [m.role for m in v.get_conversation(conv.id).messages] == ["user"]

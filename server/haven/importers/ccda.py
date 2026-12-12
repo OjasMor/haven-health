@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -748,6 +748,21 @@ def _support(obs: ET.Element) -> bool:
     return attr(obs.find("code"), "code") in ("SEV", "33999-4", "445584004", "11323-3")
 
 
+def check_targets(files: Iterable[tuple[str, bytes]]) -> PatientHint | None:
+    """Check each recordTarget in the package before saving its first entry."""
+    from haven.importers.identity import PatientCheck
+
+    check = PatientCheck()
+    for _, data in files:
+        for role in parse_xml(data).findall("recordTarget/patientRole"):
+            for identifier in role.findall("id"):
+                check.identifier(attr(identifier, "root"), attr(identifier, "extension"))
+            for pat in role.findall("patient"):
+                check.observe(hint(person_name_el(pat.find("name")), attr(pat.find("birthTime"), "value"),
+                                   attr(pat.find("administrativeGenderCode"), "code")))
+    return check.patient
+
+
 def map_cda(data: bytes, *, sex: str | None = None, birth_date: str | None = None) -> CdaResult:
     if len(data) > MAX_XML:
         raise ImportProblem("This record file is too large for Haven to read.")
@@ -820,13 +835,7 @@ class CcdaImporter(BaseImporter):
         return 0.0
 
     def identify(self, path: Path) -> PatientHint | None:
-        for _, data in iter_cda_files(path):
-            root = parse_xml(data)
-            pat = root.find("recordTarget/patientRole/patient")
-            if pat is not None:
-                return hint(person_name_el(pat.find("name")), attr(pat.find("birthTime"), "value"),
-                            attr(pat.find("administrativeGenderCode"), "code"))
-        return None
+        return check_targets(iter_cda_files(path))
 
     async def run(self, ctx: JobContext) -> None:
         import hashlib
@@ -839,6 +848,7 @@ class CcdaImporter(BaseImporter):
             files = list(iter_cda_files(ctx.path))
             if not files:
                 raise ImportProblem("Haven could not find a health record in this file.")
+            ctx.patient = check_targets(files)
             # What the person already has, and what any document of this download lists: a
             # mention in a note is not news when the record lists it anywhere (a portal's 37
             # documents must not each propose "Asthma" again). So every document is read

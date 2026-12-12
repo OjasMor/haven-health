@@ -1,19 +1,22 @@
 // The side panel that opens from any source chip or record row, and the document viewer.
 
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { api, fileUrl, previewUrl } from "../api/client";
+import { useEffect, useState } from "react";
+import { api, previewUrl } from "../api/client";
 import type { HealthRecord, RecordCreate, Reference } from "../api/types";
 import { useApp } from "../app/state";
 import { KIND_WORDS, firstName, flagWords, frequencyWords, present, isDiscuss, longDate, possessive, rangeText, recordValue } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
-import { navigate } from "../lib/router";
+import { askHaven, navigate } from "../lib/router";
+import { evidenceLine, sourcePage } from "../lib/page";
 import { Markdown } from "./Answer";
+import { DocumentViewer } from "./DocumentViewer";
+export { DocumentViewer } from "./DocumentViewer";
 import { labTitle } from "../lib/labels";
 import { ExternalLink } from "./ExternalLink";
 import { Avatar } from "./Avatar";
 import { RangeBar } from "./Charts";
 import { Icon, KIND_ICON } from "./Icon";
-import { Button, ErrorNote, IconButton, Loading, Select, Sheet } from "./ui";
+import { Button, ErrorNote, Loading, Select, Sheet } from "./ui";
 
 const SOURCE_WORDS: { [k: string]: string } = {
   apple_health: "Apple Health",
@@ -33,11 +36,12 @@ export function sourceWords(source: string): string {
 // Internal working fields, shown elsewhere in plain words or not at all.
 const DETAIL_SKIP = new Set([
   "raw", "fhir", "id", "source_id", "history", "updates", "changes", "evidence", "review_reason", "read_from", "ocr", "rotate", "draft",
-  "second_look", "box", "possible_conditions", "family_history", "ruled_out", "range_band", "range_label", "printed_date", "date_guess",
+  "second_look", "box", "page", "source_page", "possible_conditions", "family_history", "ruled_out", "range_band", "range_label", "printed_date", "date_guess",
   "picture", "certainty", "change", "reactions", "diastolic", "value2",
 ]);
 
 function humanKey(k: string): string {
+  if (k === "fhir_status") return "Source status";
   const s = k.replace(/_/g, " ");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -64,6 +68,8 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
   const member = memberById(record.member_id);
   const value = recordValue(record);
   const discuss = isDiscuss(record.flag);
+  const page = record.source === "pdf" ? sourcePage(record) : null;
+  const evidence = record.file_id ? evidenceLine(record) : "";
   const readByHaven = record.confidence != null && record.confidence < 1 && !record.reviewed;
   return (
     <div className="record-view">
@@ -103,6 +109,12 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
       {documentNotes(record.detail).map((line) => (
         <p key={line} className="soft small record-view-possible">{line}</p>
       ))}
+      {evidence ? (
+        <figure className="record-evidence">
+          <figcaption>Text Haven read{page ? ` · Page ${page}` : ""}</figcaption>
+          <blockquote>{evidence}</blockquote>
+        </figure>
+      ) : null}
       <DetailList detail={record.detail} />
 
       {readByHaven ? (
@@ -121,7 +133,8 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
         ) : null}
         <div>
           <dt>Source</dt>
-          <dd>{sourceWords(record.source)}</dd>
+          <dd>{record.detail.hl7_line != null || record.detail.format === "hl7" ? "HL7 lab report" :
+            record.detail.csv_row != null || record.detail.format === "csv" ? "Lab spreadsheet" : sourceWords(record.source)}</dd>
         </div>
         {record.status && record.status !== "unknown" ? (
           <div>
@@ -148,7 +161,7 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
       <div className="record-view-actions">
         {record.file_id ? (
           <Button icon="document" onClick={() => onOpenFile(record.file_id!, record.title)}>
-            Open the original
+            {page ? `Open page ${page} of the original` : "Open the original"}
           </Button>
         ) : null}
         {record.kind === "lab" || record.kind === "vital" ? (
@@ -163,7 +176,7 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
         <Button
           variant="quiet"
           icon="ask"
-          onClick={() => navigate("/ask", { member: record.member_id, q: `What does my ${record.title} ${record.kind === "lab" ? "result" : "record"} from ${longDate(record.occurred_at)} mean?` })}
+          onClick={() => askHaven(record.member_id, `What does this ${record.title} ${record.kind === "lab" ? "result" : "record"}${record.occurred_at ? ` from ${longDate(record.occurred_at)}` : ""} mean?`, record.kind === "lab" ? [record.id] : [], record.kind === "lab")}
         >
           Ask about this
         </Button>
@@ -386,169 +399,4 @@ export function documentNotes(detail: { [k: string]: unknown } | undefined): str
   if (family.length) out.push(`In the family: ${family.join(", ")}.`);
   if (ruled.length) out.push(`Ruled out: ${ruled.join(", ")}.`);
   return out;
-}
-
-export function DocumentViewer({
-  fileId,
-  name,
-  onClose,
-  note,
-  record,
-}: {
-  fileId: string;
-  name: string;
-  onClose: () => void;
-  note?: string | null;
-  /** The record the document belongs to: whose, when and what it says (QA pass 5). */
-  record?: HealthRecord | null;
-}) {
-  const { memberById } = useApp();
-  const [zoom, setZoom] = useState(1);
-  const [text, setText] = useState<string | null>(null);
-  const [showText, setShowText] = useState(true);
-  useEffect(() => {
-    const ac = new AbortController();
-    setText(null);
-    api
-      .fileInfo(fileId, ac.signal)
-      .then((info) => (info.has_text ? api.fileText(fileId, ac.signal) : null))
-      .then((t) => t && setText(t.text?.trim() || null))
-      .catch(() => {}); // no text: the picture alone
-    return () => ac.abort();
-  }, [fileId]);
-  const who = record ? memberById(record.member_id) : null;
-  const firstLine = record?.summary?.split(/\n|(?<=\.)\s/)[0]?.trim() || null;
-  const about = [who?.name, record?.occurred_at ? longDate(record.occurred_at) : null, firstLine].filter(Boolean).join(", ");
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [brightness, setBrightness] = useState(100);
-  const [contrast, setContrast] = useState(100);
-  const [invert, setInvert] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    rootRef.current?.focus();
-    const on = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(6, z * 1.25));
-      if (e.key === "-") setZoom((z) => Math.max(0.5, z / 1.25));
-      if (e.key === "0") {
-        setZoom(1);
-        setPan({ x: 0, y: 0 });
-      }
-    };
-    window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
-  }, [onClose]);
-
-  const onDown = (e: ReactPointerEvent) => {
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
-  };
-  const onMove = (e: ReactPointerEvent) => {
-    if (!drag.current) return;
-    setPan({ x: drag.current.px + e.clientX - drag.current.x, y: drag.current.py + e.clientY - drag.current.y });
-  };
-  const reset = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-    setBrightness(100);
-    setContrast(100);
-    setInvert(false);
-  };
-
-  return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label={`Viewing ${name}`} ref={rootRef} tabIndex={-1}>
-      <header className="viewer-bar">
-        <div className="viewer-title">
-          <Icon name="document" size={18} />
-          <span className="viewer-name">
-            <span>{name}</span>
-            {about ? <span className="viewer-about">{about}</span> : null}
-          </span>
-          {note ? <span className="viewer-note">{note}</span> : null}
-        </div>
-        <div className="viewer-tools">
-          <IconButton icon="zoomOut" label="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} />
-          <span className="viewer-zoom num">{Math.round(zoom * 100)}%</span>
-          <IconButton icon="zoomIn" label="Zoom in" onClick={() => setZoom((z) => Math.min(6, z * 1.25))} />
-          <IconButton icon="fit" label="Fit to window" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} />
-          <span className="viewer-sep" />
-          <label className="viewer-slider">
-            <Icon name="sun" size={16} />
-            <span className="sr-only">Brightness</span>
-            <input type="range" min={40} max={200} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
-          </label>
-          <label className="viewer-slider">
-            <Icon name="contrast" size={16} />
-            <span className="sr-only">Contrast</span>
-            <input type="range" min={40} max={250} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} />
-          </label>
-          <button type="button" className={`viewer-toggle${invert ? " on" : ""}`} aria-pressed={invert} onClick={() => setInvert((v) => !v)}>
-            <Icon name="invert" size={16} />
-            Invert
-          </button>
-          <Button size="sm" variant="quiet" onClick={reset}>
-            Reset
-          </Button>
-          <span className="viewer-sep" />
-          {text ? (
-            <button type="button" className={`viewer-toggle${showText ? " on" : ""}`} aria-pressed={showText} onClick={() => setShowText((v) => !v)}>
-              <Icon name="document" size={16} />
-              Text
-            </button>
-          ) : null}
-                    <a className="btn btn-quiet btn-sm" href={fileUrl(fileId)} download={name}>
-            <Icon name="download" size={16} />
-            <span>Original</span>
-          </a>
-          <IconButton icon="close" label="Close viewer" onClick={onClose} />
-        </div>
-      </header>
-      <div className="viewer-body">
-      <div
-        className="viewer-stage"
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={() => (drag.current = null)}
-        onWheel={(e) => {
-          if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 40) {
-            setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
-            return;
-          }
-          setZoom((z) => Math.min(6, Math.max(0.5, z * (e.deltaY < 0 ? 1.1 : 0.9))));
-        }}
-      >
-        {failed ? (
-          <div className="viewer-missing">
-            <p>There is no picture of this document to show yet.</p>
-            <a className="btn btn-secondary btn-md" href={fileUrl(fileId)} download={name}>
-              <Icon name="download" size={18} />
-              <span>Save the original</span>
-            </a>
-          </div>
-        ) : (
-          <img
-            src={previewUrl(fileId)}
-            alt={`Page from ${name}`}
-            draggable={false}
-            onError={() => setFailed(true)}
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              filter: `brightness(${brightness}%) contrast(${contrast}%)${invert ? " invert(1)" : ""}`,
-            }}
-          />
-        )}
-      </div>
-      {text && showText ? (
-        // What Haven read from the document, beside the picture.
-        <aside className="viewer-text" aria-label="The text of the document">
-          <h2>What the document says</h2>
-          <p className="viewer-text-body">{text}</p>
-        </aside>
-      ) : null}
-      </div>
-    </div>
-  );
 }

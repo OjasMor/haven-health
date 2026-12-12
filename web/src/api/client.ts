@@ -15,13 +15,19 @@ import type {
   Conversation,
   ConversationCreate,
   ConversationDetail,
+  Emergency,
   EmergencyNumbers,
+  EnteredLab,
   ErrorBody,
   ExplainRequest,
   HealthRecord,
   Import,
   ImportEvent,
+  LabEntryRequest,
+  LabReport,
+  LabReportRequest,
   LabSeries,
+  LabTopic,
   LockRemove,
   LockSet,
   LockStatus,
@@ -207,6 +213,20 @@ export function parseFrame(frame: string): { event: string; data: unknown } | nu
   }
 }
 
+/** Generation has an explicit terminal frame. A closed connection alone
+ * cannot turn a partial chat, lab explanation or visit brief into a result. */
+async function* answerStream(path: string, opts: { method: "POST"; body?: unknown; signal?: AbortSignal }): AsyncGenerator<AskEvent> {
+  let complete = false;
+  for await (const event of streamSSE<AskEvent>(path, opts)) {
+    if (complete) continue;
+    complete = event.event === "done" || event.event === "error";
+    yield event;
+  }
+  if (!complete && !opts.signal?.aborted) {
+    yield { event: "error", data: { code: "incomplete", message: "Haven was interrupted before finishing. Please try again." } };
+  }
+}
+
 // ---------------------------------------------------------------- typed endpoints (design §7)
 
 const enc = encodeURIComponent;
@@ -289,6 +309,11 @@ export const api = {
   },
   overview: (id: string, signal?: AbortSignal) =>
     request<Overview>("GET", `/api/members/${enc(id)}/overview`, undefined, { signal }),
+  labEntry: (id: string, body: LabEntryRequest, signal?: AbortSignal) =>
+    request<EnteredLab[]>("POST", `/api/members/${enc(id)}/lab-entry`, body, { signal }),
+  labReport: (id: string, body: LabReportRequest, signal?: AbortSignal) =>
+    request<LabReport>("POST", `/api/members/${enc(id)}/lab-report`, body, { signal }),
+  labLibrary: (signal?: AbortSignal) => request<LabTopic[]>("GET", "/api/lab-library", undefined, { signal }),
   labs: (id: string, kind: "lab" | "vital" = "lab", signal?: AbortSignal, key?: string) =>
     request<LabSeries[]>("GET", `/api/members/${enc(id)}/labs`, undefined, { signal, query: { kind, key } }),
   timeline: (id: string, opts: { from?: string; to?: string; kinds?: RecordKind[] } = {}) =>
@@ -296,6 +321,9 @@ export const api = {
       query: { from: opts.from, to: opts.to, kinds: opts.kinds?.join(",") || undefined },
     }),
   /** Close an unlocked profile again now ("Lock now"); vault: POST /api/members/{id}/relock. */
+  profileSession: (action: "check" | "activity" | "lock") =>
+    request<{ generation: number; remaining_ms: number }>(action === "check" ? "GET" : "POST",
+      "/api/profile-session", action === "check" ? undefined : { action }, { signal: AbortSignal.timeout(6000) }),
   relock: (id: string) => request<LockStatus>("POST", `/api/members/${enc(id)}/relock`),
   setLock: (id: string, body: LockSet) => request<LockStatus>("PUT", `/api/members/${enc(id)}/lock`, body),
   unlock: (id: string, passcode: string) =>
@@ -327,6 +355,20 @@ export const api = {
   deleteRecord: (id: string) => request<void>("DELETE", `/api/records/${enc(id)}`),
   fileInfo: (id: string, signal?: AbortSignal) => request<FileRef>("GET", `/api/files/${enc(id)}/info`, undefined, { signal }),
   /** The text Haven read from a stored document (vault). */
+  filePage: async (id: string, page: number, password: string, line: string, signal?: AbortSignal) => {
+    const response = await fetch(`/api/files/${enc(id)}/page`, {
+      method: "POST", credentials: "same-origin", headers: headers(undefined, true), signal, cache: "no-store",
+      body: JSON.stringify({ page, password: password || undefined, line }),
+    });
+    if (!response.ok) throw await toError(response);
+    const count = Number(response.headers.get("X-Haven-Pages"));
+    if (!Number.isSafeInteger(count) || count < page || response.headers.get("content-type") !== "image/png") {
+      throw new ApiError(0, "page", "Haven could not display this page.");
+    }
+    const mark = response.headers.get("X-Haven-Mark")?.split(",").map(Number);
+    return { blob: await response.blob(), count, mark };
+  },
+
   fileText: (id: string, signal?: AbortSignal) => request<FileText>("GET", `/api/files/${enc(id)}/text`, undefined, { signal }),
   emergencyNumbers: () => request<EmergencyNumbers[]>("GET", "/api/emergency-numbers"),
   medicineCheck: (memberId: string, signal?: AbortSignal) =>
@@ -337,16 +379,16 @@ export const api = {
     request<Reference>("GET", `/api/references/${enc(id)}`, undefined, { signal }),
 
   // imports
-  importFiles: (files: File[], memberId?: string | null) => {
+  importFiles: (files: File[], memberId?: string | null, signal?: AbortSignal) => {
     const form = new FormData();
     files.forEach((f) => form.append("files[]", f, f.name));
     if (memberId) form.append("member_id", memberId);
-    return request<Import[]>("POST", "/api/imports", form);
+    return request<Import[]>("POST", "/api/imports", form, { signal });
   },
   importPath: (path: string, memberId?: string | null) =>
     request<Import[]>("POST", "/api/imports/path", { path, member_id: memberId ?? null }),
-  imports: () => request<Import[]>("GET", "/api/imports"),
-  import: (id: string) => request<Import>("GET", `/api/imports/${enc(id)}`),
+  imports: (signal?: AbortSignal) => request<Import[]>("GET", "/api/imports", undefined, { signal }),
+  import: (id: string, signal?: AbortSignal) => request<Import>("GET", `/api/imports/${enc(id)}`, undefined, { signal }),
   /** The import and its ETag, to send back as If-Match when deciding (stale-page guard). */
   importTagged: async (id: string): Promise<{ imp: Import; etag: string | null }> => {
     let etag: string | null = null;
@@ -376,19 +418,21 @@ export const api = {
   conversation: (id: string, signal?: AbortSignal) =>
     request<ConversationDetail>("GET", `/api/conversations/${enc(id)}`, undefined, { signal }),
   deleteConversation: (id: string) => request<void>("DELETE", `/api/conversations/${enc(id)}`),
+  screenBeforeWait: (body: Pick<MessageCreate, "content" | "member_id" | "keep_member">, signal?: AbortSignal) =>
+    request<Emergency | null>("POST", "/api/ask/screen", body, { signal }),
   /** POST /api/conversations/{id}/messages: the answer stream. */
   ask: (conversationId: string, body: MessageCreate, signal?: AbortSignal) =>
-    streamSSE<AskEvent>(`/api/conversations/${enc(conversationId)}/messages`, {
+    answerStream(`/api/conversations/${enc(conversationId)}/messages`, {
       method: "POST",
       body,
       signal,
     }),
   explain: (body: ExplainRequest, signal?: AbortSignal) =>
-    streamSSE<AskEvent>("/api/explain", { method: "POST", body, signal }),
-  upload: (file: File) => {
+    answerStream("/api/explain", { method: "POST", body, signal }),
+  upload: (file: File, signal?: AbortSignal) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return request<UploadResult>("POST", "/api/upload", form);
+    return request<UploadResult>("POST", "/api/upload", form, { signal });
   },
   suggestions: (memberId?: string | null, signal?: AbortSignal) =>
     request<Suggestion[]>("GET", "/api/suggestions", undefined, { signal, query: { member_id: memberId } }),
@@ -404,5 +448,5 @@ export const api = {
   briefStatus: (id: string, signal?: AbortSignal) =>
     request<BriefStatus>("GET", `/api/visits/${enc(id)}/brief-status`, undefined, { signal }),
   brief: (id: string, signal?: AbortSignal) =>
-    streamSSE<AskEvent>(`/api/visits/${enc(id)}/brief`, { method: "POST", signal }),
+    answerStream(`/api/visits/${enc(id)}/brief`, { method: "POST", signal }),
 };

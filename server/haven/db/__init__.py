@@ -22,7 +22,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SQLITE_HEADER = b"SQLite format 3\x00"
 
@@ -193,6 +193,15 @@ MIGRATION_8 = [
 ]
 
 
+# Version 9. A message can use several profiles, including one different
+# from the original conversation owner. NULL = unknown legacy scope, [] = no
+# profile data. This column is included automatically in encrypted backups.
+MIGRATION_9 = [
+    "ALTER TABLE messages ADD COLUMN scope_json TEXT",
+    "CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id)",
+]
+
+
 def _apply(conn: Any, statements: list[str], version: int) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -237,6 +246,10 @@ def migrate(conn: Any) -> int:
     if version == 7:
         _apply(conn, MIGRATION_8, 8)
         version = 8
+    if version == 8:
+        exists = any(r[1] == "scope_json" for r in conn.execute("PRAGMA table_info(messages)"))
+        _apply(conn, MIGRATION_9[1:] if exists else MIGRATION_9, 9)
+        version = 9
     return version
 
 

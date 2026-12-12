@@ -64,7 +64,8 @@ if [ "$DEBUG" = 1 ]; then FLAGS=(-Onone -g -D DEBUG); BUNDLE_ID="$BUNDLE_ID.debu
   -target "$ARCH-apple-macos$MIN_MACOS" \
   -module-name Haven \
   -framework AppKit -framework WebKit -framework LocalAuthentication -framework CoreText \
-  "$HERE"/Sources/Core/*.swift "$HERE"/Sources/App/*.swift \
+  -framework SwiftUI -framework CoreImage -framework Network -framework CryptoKit \
+  "$REPO"/companion/Shared/*.swift "$HERE"/Sources/Core/*.swift "$HERE"/Sources/App/*.swift \
   -o "$APP/Contents/MacOS/$APP_NAME"
 
 # 1b. The page-structure reader the server uses for documents (its own module and @main).

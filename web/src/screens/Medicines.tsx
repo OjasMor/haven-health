@@ -13,7 +13,7 @@ import { firstName, isLockedNow, longDate, possessive, present, frequencyWords }
 import { errorWords, useResource } from "../lib/hooks";
 import { dedupeMedicines, foldSameAs, mergeAllergies } from "../lib/merge";
 import { SameAsNote } from "../components/SameAs";
-import { navigate, type Route } from "../lib/router";
+import { askHaven, navigate, type Route } from "../lib/router";
 import { ExternalLink } from "../components/ExternalLink";
 import { labelText, looksLikeTable, medName } from "../lib/labels";
 
@@ -172,7 +172,7 @@ function MedCard({ r, member, onLabel, same, onChanged }: { r: HealthRecord; mem
           size="sm"
           variant="quiet"
           icon="ask"
-          onClick={() => navigate("/ask", { member: member.id, q: `${who} taking ${r.title}${d.dose ? ` ${d.dose}` : ""}. What is it for, and what side effects should we watch for?`, send: "1" })}
+          onClick={() => askHaven(member.id, `${who} taking ${r.title}${d.dose ? ` ${d.dose}` : ""}. What is it for, and what side effects should we watch for?`)}
         >
           Ask about it
         </Button>

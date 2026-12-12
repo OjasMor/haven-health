@@ -8,6 +8,18 @@ import WebKit
 @MainActor
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     private weak var controller: AppController?
+    private var receiveSheet: ReceiveHealthSheet?
+    private var folderSheet: FolderSheet?
+    private var visitSheet: SendVisitSheet?
+    private var chooser: NSOpenPanel?
+
+    func cancelReceive() {
+        receiveSheet?.cancel()
+        chooser?.cancel(nil)
+        chooser = nil
+        folderSheet?.cancel()
+        visitSheet?.cancel()
+    }
 
     init(controller: AppController) {
         self.controller = controller
@@ -31,7 +43,78 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(nil, "A request needs a type.")
             return
         }
+        // A tour is independent of the real window. In particular it has no
+        // file pickers, device authentication, external handoff or transfer authority.
+        if controller.sample && !["closeSample", "clearTransfers", "openExternal", "print", "takeOpenedFiles"].contains(type) {
+            replyHandler(nil, "Unavailable in the sample family.")
+            return
+        }
         switch type {
+        case "openSample" where !controller.sample:
+            controller.onOpenSample?()
+            replyHandler(true, nil)
+        case "closeSample" where controller.sample:
+            replyHandler(true, nil)
+            controller.window.performClose(nil)
+        case "clearTransfers":
+            cancelReceive()
+            replyHandler(nil, nil)
+        case "sendVisit":
+            guard let ready = controller.ready, visitSheet == nil, controller.window.attachedSheet == nil,
+                  let request = VisitSelection(body, ready: ready) else {
+                replyHandler(["error": "Choose 1 to 8 saved readings from one unlocked profile."], nil)
+                return
+            }
+            let sheet = SendVisitSheet(selection: request)
+            visitSheet = sheet
+            sheet.present(on: controller.window) { [weak self] result in
+                self?.visitSheet = nil
+                replyHandler(result, nil)
+            }
+        case "reportFolder":
+            guard let id = Self.memberId(body), isPlausibleId(id), let ready = controller.ready,
+                  chooser == nil, folderSheet == nil, controller.window.attachedSheet == nil else {
+                replyHandler(["error": "Choose an unlocked profile and close any other sheets."], nil)
+                return
+            }
+            let panel = NSOpenPanel()
+            chooser = panel
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.resolvesAliases = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Check folder"
+            panel.message = "Choose a local folder for incoming reports. You’ll select files before Haven reads them."
+            controller.runPanel(panel) { [weak self, weak controller] urls in
+                guard let self, self.chooser === panel else { replyHandler(nil, nil); return }
+                self.chooser = nil
+                guard let controller, let url = urls?.first, controller.ready == ready else {
+                    replyHandler(nil, nil)
+                    return
+                }
+                guard let folder = try? ReportFolder(url) else {
+                    replyHandler(["error": ReportFolder.Problem.unavailable.message], nil)
+                    return
+                }
+                let sheet = FolderSheet(folder: folder, memberId: id, ready: ready)
+                self.folderSheet = sheet
+                sheet.present(on: controller.window) { [weak self] result in
+                    self?.folderSheet = nil
+                    replyHandler(result, nil)
+                }
+            }
+        case "receiveHealth":
+            guard let id = Self.memberId(body), isPlausibleId(id), let ready = controller.ready,
+                  receiveSheet == nil, controller.window.attachedSheet == nil else {
+                replyHandler(["error": "Choose an unlocked profile and close any other sheets."], nil)
+                return
+            }
+            let sheet = ReceiveHealthSheet(memberId: id, ready: ready, shellSecret: controller.shellSecret)
+            receiveSheet = sheet
+            sheet.present(on: controller.window) { [weak self] result in
+                self?.receiveSheet = nil
+                replyHandler(result, nil)
+            }
         case "openFiles":
             openFiles(controller, memberId: Self.memberId(body), reply: replyHandler)
         case "print":

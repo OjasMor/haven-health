@@ -69,15 +69,60 @@ def serve(
     log_level: str,
     parent_pid: int | None = None,
 ) -> int:
-    import uvicorn
-
     from haven.app import create_app
 
     if vault:
         os.environ[config.ENV_HOME] = str(Path(vault).expanduser().resolve())
     token = token or secrets.token_urlsafe(32)
-    app = create_app(token=token)
+    from haven.db import WrongKey
+    from haven.db.keys import KeyStoreError
+    from haven.db.vault import EncryptionUnavailable, VaultKeyMissing
 
+    # Stable startup failures for the native recovery screen. Keychain
+    # command output, secrets and paths do not belong in the launch log.
+    try:
+        app = create_app(token=token)
+    except KeyStoreError:
+        print("Haven could not access the encryption key. Check Keychain access and try again.",
+              file=sys.stderr)
+        return 81
+    except EncryptionUnavailable:
+        print("Encryption is unavailable. Reinstall Haven to restore the encryption libraries.",
+              file=sys.stderr)
+        return 82
+    except (VaultKeyMissing, WrongKey):
+        print("Haven could not unlock this vault. Keep it intact and check the original key and backups.",
+              file=sys.stderr)
+        return 83
+    return _run_server(app, port, log_level, parent_pid)
+
+
+def demo(*, installed: bool = False, parent_pid: int | None = None) -> int:
+    import signal
+
+    from haven.sample import sample_app
+
+    # Uvicorn replays TERM to the previous handler after its graceful
+    # shutdown. Its default OS disposition would skip TemporaryDirectory's
+    # cleanup. The native watchdog can send the same signal twice.
+    def finish(signum, frame):
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(0)
+
+    print("Haven sample family. Use fictional data only. Stop with Control-C to remove the temporary vault.",
+          file=sys.stderr, flush=True)
+    previous = signal.signal(signal.SIGTERM, finish)
+    try:
+        with sample_app(installed=installed) as app:
+            return _run_server(app, 0, "warning", parent_pid)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _run_server(app, port: int, log_level: str, parent_pid: int | None) -> int:
+    import uvicorn
+
+    token = app.state.services.token
     sock = _bind(port)
     actual_port = sock.getsockname()[1]
     url = f"http://{config.HOST}:{actual_port}/?{config.TOKEN_QUERY}={token}"
@@ -182,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     p_medicines = sub.add_parser("medicines", help="the bundled medicine reference")
     m_sub = p_medicines.add_subparsers(dest="medicines_command", required=True)
     m_sub.add_parser("build", help="download FDA labels into the medicine reference [--dest FILE]")
+    p_sample = sub.add_parser("demo", help="explore fictional records in a separate, temporary vault")
+    p_sample.add_argument("--installed", action="store_true", help="use installed MedGemma models for sample questions")
+    p_sample.add_argument("--parent-pid", type=int, default=None, help=argparse.SUPPRESS)
     p_demo = sub.add_parser("demo-seed", help="fill a vault with the synthetic demo family")
     p_demo.add_argument("--vault", default=None, help=f"vault directory (or ${config.ENV_HOME})")
 
@@ -191,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "serve":
         return serve(args.port, args.token, args.vault, args.log_level, args.parent_pid)
+    if args.command == "demo":
+        return demo(installed=args.installed, parent_pid=args.parent_pid)
     if args.command == "demo-seed":
         return demo_seed(args.vault)
     parser.error("unknown command")

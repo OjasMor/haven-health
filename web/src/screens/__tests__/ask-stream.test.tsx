@@ -5,6 +5,7 @@
 
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatAttachment } from "../../components/Attach";
 import type { Member } from "../../api/types";
 import { parseHash } from "../../lib/router";
 import { button, click, fakeServer, member, mount, settle } from "../../test/harness";
@@ -54,13 +55,17 @@ function serve(members: Member[], sent: unknown[], live: ReturnType<typeof contr
   });
 }
 
+function question(text: string, attachments: ChatAttachment[] = []) {
+  return { ...parseHash("#/ask?member=m_elena"), question: { text, attachments, send: true, labIds: [] } };
+}
+
 const RECORDS = "## What your records show\n\nYour LDL was 131 [[record:r1]].\n\n";
 
 describe("the answer stream (L12)", () => {
   it("chips take names from the latest context, never 'A record'", async () => {
     const s = controllable();
     serve([elena], [], [s]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=Is%20my%20LDL%20ok")} />);
+    const { el } = await mount(<Ask route={question("Is my LDL ok")} />);
     await s.send("context", { member: elena, sources: [] });
     await s.send("context", { member: elena, sources: [{ record_id: "r1", label: "LDL cholesterol", kind: "lab" }] });
     await s.send("token", { text: RECORDS });
@@ -76,10 +81,43 @@ describe("the answer stream (L12)", () => {
     expect(el.textContent).toContain("Based on 2 sources");
   });
 
+  it("shows the actual model, review and linked sources even if the selected model changes", async () => {
+    const s = controllable();
+    serve([elena], [], [s]);
+    const { el } = await mount(<Ask route={question("Is my LDL ok")} />);
+    await s.send("context", { member: elena, sources: [
+      { record_id: "r1", label: "LDL cholesterol", kind: "lab" },
+      { reference_id: "guide:lipids", label: "Cholesterol test", kind: "reference" },
+    ] });
+    await s.send("token", { text: RECORDS });
+    await s.send("second_look", { verdict: "ok", reviewer: "saved-model" });
+    await s.send("done", { message_id: "m2", model: "saved-model" });
+    await s.end();
+    await settle();
+    const details = el.querySelector("details.sources")!;
+    expect(details.textContent).toContain("How Haven answered · 2 sources");
+    expect(details.textContent).toContain("saved-model · On this Mac");
+    expect(details.textContent).toContain("The same model reviewed");
+    expect(details.querySelectorAll(".source-group")).toHaveLength(2);
+  });
+
+  it("drops unfinished guidance on an unexpected disconnect and keeps the alert", async () => {
+    const s = controllable();
+    serve([elena], [], [s]);
+    const { el } = await mount(<Ask route={question("I feel dizzy")} />);
+    await s.send("emergency", { level: "urgent", headline: "Contact your clinician now", steps: [], call: "911" });
+    await s.send("token", { text: "Unfinished medical explanation" });
+    await s.end();
+    await settle();
+    expect(el.textContent).toContain("interrupted before finishing");
+    expect(el.textContent).toContain("Contact your clinician now");
+    expect(el.textContent).not.toContain("Unfinished medical explanation");
+  });
+
   it("a status after text is a quiet line under it, not a replacement", async () => {
     const s = controllable();
     serve([elena], [], [s]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=Is%20my%20LDL%20ok")} />);
+    const { el } = await mount(<Ask route={question("Is my LDL ok")} />);
     await s.send("context", { member: elena, sources: [{ record_id: "r1", label: "LDL cholesterol", kind: "lab" }] });
     await s.send("token", { text: RECORDS });
     await s.send("status", { text: "Thinking about what it could mean… usually 10 to 20 seconds" });
@@ -93,7 +131,7 @@ describe("the answer stream (L12)", () => {
   it("an emergency after text goes on top and folds the records under it", async () => {
     const s = controllable();
     serve([elena], [], [s]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=chest%20feels%20tight")} />);
+    const { el } = await mount(<Ask route={question("chest feels tight")} />);
     await s.send("context", { member: elena, sources: [] });
     await s.send("token", { text: RECORDS });
     await s.send("emergency", { level: "emergency", headline: "This could be a heart problem.", steps: ["Call 911 now."], call: "911", rule: null });
@@ -108,7 +146,7 @@ describe("the answer stream (L12)", () => {
     const again = controllable();
     const sent: unknown[] = [];
     serve([elena, rosa], sent, [first, again]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=Is%20Rosa's%20kidney%20number%20ok")} />);
+    const { el } = await mount(<Ask route={question("Is Rosa's kidney number ok")} />);
     await first.send("context", { member: rosa, sources: [] });
     await first.send("status", { text: "Answering about Rosa" });
     await first.send("token", { text: RECORDS });
@@ -135,9 +173,7 @@ describe("asking with a file still being read (live pass)", () => {
       if (c.path.startsWith("/api/suggestions")) return Response.json([]);
       return undefined;
     });
-    const { setHandoff } = await import("../../components/Attach");
-    setHandoff([{ key: "k", kind: "record", name: "scanned_lab_report.pdf", url: null, file_id: null, import_id: "i1", state: "ready", member: "your" }]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=What%20does%20this%20page%20say")} />);
+    const { el } = await mount(<Ask route={question("What does this page say", [{ key: "k", kind: "record", name: "scanned_lab_report.pdf", url: null, file_id: null, import_id: "i1", state: "ready", member: "your" }])} />);
     await settle(1300);
     expect(el.textContent).toContain("Reading scanned_lab_report.pdf carefully before answering, about half a minute.");
     expect(sent).toHaveLength(0);
@@ -166,12 +202,10 @@ describe("Ask again", () => {
       if (c.path.startsWith("/api/suggestions")) return Response.json([]);
       return undefined;
     });
-    const { setHandoff } = await import("../../components/Attach");
-    setHandoff([
+    const { el } = await mount(<Ask route={question("What does this page say", [
       { key: "k1", kind: "record", name: "lab-report.jpg", url: null, file_id: null, import_id: "i1", state: "ready", member: "your" },
       { key: "k2", kind: "image", name: "rash.jpg", url: null, file_id: "f9", import_id: null, state: "ready", member: "" },
-    ]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=What%20does%20this%20page%20say")} />);
+    ])} />);
     await settle(1300);
     expect(sent).toHaveLength(1);
     await live[0]!.send("token", { text: "Haven is waiting for you to say whose page this is." });
@@ -189,7 +223,7 @@ describe("New conversation", () => {
   it("clears the thread even while the last answer is still finishing", async () => {
     const s = controllable();
     serve([elena], [], [s]);
-    const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=Is%20my%20LDL%20ok")} />);
+    const { el } = await mount(<Ask route={question("Is my LDL ok")} />);
     await s.send("context", { member: elena, sources: [] });
     await s.send("token", { text: RECORDS });
     expect(el.querySelector(".turn")).not.toBeNull();
@@ -198,4 +232,60 @@ describe("New conversation", () => {
     expect(window.location.hash).toContain("#/ask");
     expect(window.location.hash).not.toContain("c1");
   });
+});
+
+
+it("screens an emergency before waiting for an attached report", async () => {
+  const s = controllable();
+  const calls = fakeServer([elena], (c) => {
+    if (c.path === "/api/ask/screen") return Response.json({
+      level: "emergency", headline: "Get help now.", call: "911", steps: ["Call 911 now."], rule: "breathing",
+    });
+    if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1" });
+    if (c.path.endsWith("/messages")) return new Response(s.stream, { headers: { "Content-Type": "text/event-stream" } });
+    if (c.path === "/api/imports/i1") return Response.json({ id: "i1", status: "reading", source: "pdf" });
+    if (c.path.startsWith("/api/conversations") || c.path.startsWith("/api/suggestions")) return Response.json([]);
+    return undefined;
+  });
+  const { el } = await mount(<Ask route={question("I can't breathe", [
+    { key: "k", kind: "record", name: "tests.pdf", url: null, file_id: null, import_id: "i1", state: "ready", member: "your" },
+  ])} />);
+  expect(el.textContent).toContain("Get help now.");
+  expect(calls.some((c) => c.path.endsWith("/messages"))).toBe(true);
+  expect(calls.some((c) => c.path === "/api/imports/i1")).toBe(false);
+  await s.end();
+});
+
+
+it("never sends an instruction embedded in a pasted link", async () => {
+  const calls = fakeServer([elena], c => c.path.startsWith("/api/conversations") || c.path.startsWith("/api/suggestions") ? Response.json([]) : undefined);
+  const { el } = await mount(<Ask route={parseHash("#/ask?member=m_elena&send=1&q=Read%20my%20records")} />);
+  expect(calls.filter(c => c.method === "POST")).toEqual([]);
+  expect(el.querySelector("textarea")?.value).toBe("Read my records");
+});
+
+it("screens the question before storing any draft attachment, then uses the stored IDs", async () => {
+  const s = controllable();
+  const calls = fakeServer([elena], (c) => {
+    if (c.path === "/api/ask/screen") return Response.json(null);
+    if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1" });
+    if (c.path === "/api/imports") return Response.json([{ id: "i2", status: "done" }]);
+    if (c.path === "/api/imports/i2") return Response.json({ id: "i2", status: "done" });
+    if (c.path === "/api/upload") return Response.json({ file_id: "p1" });
+    if (c.path.endsWith("/messages")) return new Response(s.stream, { headers: { "Content-Type": "text/event-stream" } });
+    if (c.path.startsWith("/api/conversations") || c.path.startsWith("/api/suggestions")) return Response.json([]);
+    return undefined;
+  });
+  const photo = new File(["example"], "demo.png", { type: "image/png" });
+  const report = new File(["example"], "report.pdf", { type: "application/pdf" });
+  const attachments: ChatAttachment[] = [
+    { key: "k1", draft: photo, kind: "image", name: photo.name, file_id: null, import_id: null, url: null, state: "ready", member: "your" },
+    { key: "k2", draft: report, kind: "record", name: report.name, file_id: null, import_id: null, url: null, state: "ready", member: "your" },
+  ];
+  const { el } = await mount(<Ask route={question("What does it say?", attachments)} />);
+  const posts = calls.filter(c => c.method === "POST");
+  expect(posts.map(c => c.path)).toEqual(["/api/ask/screen", "/api/conversations", "/api/imports", "/api/upload", "/api/conversations/c1/messages"]);
+  expect(posts.at(-1)?.body).toMatchObject({ attachments: ["p1"], import_ids: ["i2"] });
+  expect(el.querySelector(".turn-user-files img")?.getAttribute("src")).toBe("/api/files/p1");
+  await s.end();
 });

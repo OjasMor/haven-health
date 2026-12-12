@@ -71,7 +71,7 @@ async def make_brief(visit_id: str, request: Request):
     """SSE: status*, token*, done | error. Saves brief_md. Use brain.visit_brief."""
     b = brain(request)
     _check(request, vault(request).get_visit(visit_id).member_id)
-    return sse_response(b.visit_brief(visit_id))
+    return sse_response(b.visit_brief(visit_id), vault=vault(request))
 
 
 @router.get("/{visit_id}/brief-status", response_model=BriefStatus)

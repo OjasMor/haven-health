@@ -4,12 +4,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Member, Status } from "../api/types";
-import { useApp } from "../app/state";
+import { summarise, useApp } from "../app/state";
 import { Avatar } from "../components/Avatar";
+import { LabExample } from "../components/LabExample";
 import { Icon } from "../components/Icon";
 import { Button, Notice, Progress } from "../components/ui";
 import { ageLabel, durationLabel, firstName, relationLabel } from "../lib/format";
 import { errorWords, toApiError } from "../lib/hooks";
+import { closeSample, openSample, supportsSource } from "../lib/shell";
 import { MemberForm } from "./Family";
 import { DropZone, ImportList, ImportNavContext, Review, SourceGuides, nextWaiting, type ImportNav } from "./AddRecord";
 import { RestoreBackup } from "./Settings";
@@ -35,65 +37,52 @@ function Steps({ step }: { step: Step }) {
   );
 }
 
-/** A household, drawn as the avatars Haven uses: four people, close together. */
-function Household() {
+function Introduction({ next }: { next: () => void }) {
+  const { status: { vault } } = useApp();
   return (
-    <svg className="household" viewBox="0 0 320 300" aria-hidden="true">
-      <circle cx="118" cy="128" r="74" fill="var(--avatar-clay)" />
-      <circle cx="212" cy="112" r="62" fill="var(--avatar-forest)" />
-      <circle cx="196" cy="214" r="44" fill="var(--avatar-sage)" />
-      <circle cx="96" cy="232" r="36" fill="var(--avatar-oat-deep)" />
-      <path d="M150 196c0-22 14-40 40-46-2 26-18 42-40 46zm0 0l14-16" fill="none" stroke="var(--forest)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function Promise_({ next }: { next: () => void }) {
-  return (
-    <div className="welcome-promise">
-      <Household />
-      <span className="welcome-mark" aria-hidden="true">
-        haven<span className="wordmark-dot">.</span>
-      </span>
-      <h1>Care begins at home.</h1>
-      <p className="welcome-lede">
-        A private place for your family's health. Keep everyone's records together, understand them in plain words, and get ready for doctor visits.
-      </p>
-      <ul className="welcome-promises">
-        <li>
-          <Icon name="lock" size={20} />
-          <div>
-            <strong>Stays on this Mac</strong>
-            <span>No account, no cloud. Your records never leave this computer.</span>
-          </div>
-        </li>
-        <li>
-          <Icon name="family" size={20} />
-          <div>
-            <strong>For everyone you love</strong>
-            <span>A profile for each person, from newborns to grandparents.</span>
-          </div>
-        </li>
-        <li>
-          <Icon name="leaf" size={20} />
-          <div>
-            <strong>Free, for good</strong>
-            <span>Open source, with no ads and no subscription.</span>
-          </div>
-        </li>
-      </ul>
-      <Button variant="primary" size="lg" onClick={next} data-autofocus>
-        Get started
-      </Button>
-      <p className="welcome-restore soft small">
-        Moving from another Mac? <RestoreBackup label="Restore from a backup" variant="quiet" />
-      </p>
+    <div className="welcome-intro">
+      <div>
+        <span className="welcome-mark" aria-hidden="true">
+          haven<span className="wordmark-dot">.</span>
+        </span>
+        <h1>Care begins<br />at home.</h1>
+        <p className="welcome-lede">
+          Keep your family’s records in one place. See what changed in your labs, ask questions and plan your next visit.
+        </p>
+        <ul className="welcome-promises">
+          <li>
+            <Icon name="lock" />
+            <div>
+              <strong>{vault.encrypted ? "Private by default" : "Unencrypted development vault"}</strong>
+              <span>{!vault.encrypted ? "Use fictional data only. Your files and records are stored in plain text."
+                : vault.key_store === "file" ? "The key is stored beside this vault. Keep the whole folder private."
+                : "Encrypted on your Mac. No account or cloud required."}</span>
+            </div>
+          </li>
+          <li>
+            <Icon name="ask" />
+            <div>
+              <strong>Answers with your records in view</strong>
+              <span>MedGemma runs on your Mac. Check answers against the original results.</span>
+            </div>
+          </li>
+        </ul>
+        <div className="intro-actions">
+          <Button variant="primary" size="lg" onClick={next} data-autofocus>
+            Get started <Icon name="arrowRight" />
+          </Button>
+          {supportsSource("openSample") && <Button onClick={openSample}>Explore a sample family</Button>}
+          <RestoreBackup label="Restore from a backup" variant="quiet" />
+        </div>
+        <p className="intro-free">Free and open source. No ads or subscriptions.</p>
+      </div>
+      <LabExample />
     </div>
   );
 }
 
-function Agreement({ next, back }: { next: () => void; back: () => void }) {
-  const { refreshStatus } = useApp();
+function Agreement({ next, back }: { next: () => void; back?: () => void }) {
+  const { refreshStatus, status } = useApp();
   const [ok, setOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,8 +101,10 @@ function Agreement({ next, back }: { next: () => void; back: () => void }) {
   };
   return (
     <div className="welcome-agreement">
-      <h1>Before we begin</h1>
-      <p className="welcome-lede">Please read this. It is short, and it matters.</p>
+      <h1>{status.sample ? "Meet the Rivera family" : "Before we begin"}</h1>
+      <p className="welcome-lede">{status.sample
+        ? "These records are fictional. Keep personal details out of this window. Changes disappear when the tour ends."
+        : "Please read this. It is short, and it matters."}</p>
       <div className="agreement" tabIndex={0} aria-label="The agreement">
         <section>
           <h2>What Haven is</h2>
@@ -124,13 +115,13 @@ function Agreement({ next, back }: { next: () => void; back: () => void }) {
         <section>
           <h2>What Haven is not</h2>
           <p>
-            Haven is not a doctor and not a medical device. It cannot examine anyone, it does not diagnose, and it does not replace care from a professional who knows you. Do not start, stop or change a prescribed medicine because of something Haven says; ask your doctor or pharmacist first.
+            Haven is not a doctor and not a medical device. It cannot examine anyone, it does not diagnose, and it does not replace care from a professional who knows you. Ask your doctor or pharmacist before changing a prescribed medicine.
           </p>
         </section>
         <section>
           <h2>It can be wrong</h2>
           <p>
-            Haven reads documents and writes answers with software that can make mistakes, including about numbers. Every answer shows the records it used, so you can check. If something does not look right, trust your doctor and your own judgement.
+            Haven reads documents and writes answers with software that can make mistakes, including about numbers. Use the source links to check personal results against the originals. If something does not look right, trust your doctor and your own judgement.
           </p>
         </section>
         <section className="agreement-emergency">
@@ -142,7 +133,7 @@ function Agreement({ next, back }: { next: () => void; back: () => void }) {
         <section>
           <h2>Your privacy</h2>
           <p>
-            Everything you add stays on this Mac, in Haven's own folder. Haven has no account and sends nothing about you anywhere. The only time it uses the internet is to download what it needs to work, when you ask it to. You can back up, move or erase everything from Settings.
+            Your vault and answers stay on this Mac. You can transfer selected readings, scanned pages or a visit report between Haven and your iPhone over your local network. You control downloads, backups and exports. Saved reports and files you share are outside the vault.
           </p>
         </section>
       </div>
@@ -152,9 +143,9 @@ function Agreement({ next, back }: { next: () => void; back: () => void }) {
       </label>
       {error ? <Notice>{error}</Notice> : null}
       <div className="welcome-actions">
-        <Button variant="quiet" onClick={back}>
-          Back
-        </Button>
+        {back && <Button variant="quiet" onClick={back}>
+          {status.sample ? "Close sample" : "Back"}
+        </Button>}
         <Button variant="primary" size="lg" disabled={!ok} busy={busy} onClick={accept}>
           Agree and continue
         </Button>
@@ -232,7 +223,20 @@ function FamilyStep({ next, back }: { next: () => void; back: () => void }) {
 }
 
 function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
-  const { download, models, refreshModels } = useApp();
+  const { download, models, refreshModels, status, settings, saveSettings } = useApp();
+  const [compact, setCompact] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const main = models.find((m) => m.role === "doctor" && download?.ids.includes(m.id));
+  const small = models.find((m) => m.id === "medgemma-2-e4b-q4_k_m");
+  // Preview either plan locally. Only an explicit download changes the model
+  // preference. Keep the same specialist helpers in both totals.
+  const canChoose = download?.state === "missing" && !!settings && (!settings.doctor_model || starting) &&
+    main && small && small.size_gb < main.size_gb && small.state === "missing";
+  const smaller = canChoose ? summarise(models.map((m) =>
+    m.role === "doctor" ? { ...m, recommended: m.id === small.id } : m,
+  )) : null;
+  const d = compact && smaller ? smaller : download;
+  const chosen = compact && smaller ? small : main;
   const [error, setError] = useState<string | null>(null);
   const [rate, setRate] = useState<number | null>(null); // GB per second, measured here
   const lastRef = useRef<{ t: number; gb: number } | null>(null);
@@ -252,15 +256,22 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
   }, [download]);
 
   const start = async () => {
+    if (!d || starting) return;
+    setStarting(true);
     setError(null);
     try {
-      for (const id of download?.ids ?? []) {
+      if (compact && smaller && small) {
+        await saveSettings({ doctor_model: small.id });
+      }
+      for (const id of d.ids) {
         const m = models.find((x) => x.id === id);
         if (m && (m.state === "missing" || m.state === "error")) await api.downloadModel(id);
       }
-      await refreshModels();
     } catch (e) {
       setError(errorWords(toApiError(e)));
+    } finally {
+      await refreshModels();
+      setStarting(false);
     }
   };
   const pause = async () => {
@@ -271,7 +282,6 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
     await refreshModels();
   };
 
-  const d = download;
   const pct = Math.round((d?.progress ?? 0) * 100);
   const leftGb = d ? Math.max(0, d.totalGb - d.doneGb) : 0;
   // Runtime messages read like "12.3 of 51.7 GB · about 13 minutes left"; the card already
@@ -281,14 +291,32 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
 
   return (
     <div className="welcome-ready">
-      <h1>{d?.state === "done" ? "Haven is ready" : "Getting Haven ready"}</h1>
+      <h1>{d?.state === "done" ? "Haven is ready" : d?.state === "missing" ? "Add local answers" : "Getting Haven ready"}</h1>
       <p className="welcome-lede">
-        To understand records and answer questions without the internet, Haven keeps everything it needs on this Mac. That means one large download, once.
+        {d?.state === "done"
+          ? "MedGemma is on this Mac. You can ask questions about your records even when you’re offline."
+          : "Compare results, read guides and prepare reports right away. Download MedGemma for private conversations and help reading documents on this Mac."}
       </p>
       {!d ? (
         <Notice>Haven could not check what it needs to download. You can continue and try again from Settings.</Notice>
       ) : (
         <div className="ready-card">
+          {smaller && download && main && small ? (
+            <fieldset className="ready-models" disabled={starting}>
+              <legend>Choose a download for this {status.memory_gb.toFixed(0)} GB Mac</legend>
+              <div>
+                {[{ model: main, plan: download, label: "Automatic" }, { model: small, plan: smaller, label: "Compact" }].map(({ model, plan, label }) => (
+                  <label key={model.id} className={chosen?.id === model.id ? "chosen" : ""}>
+                    <input type="radio" name="model" checked={chosen?.id === model.id} onChange={() => { setCompact(model.id === small.id); setError(null); }} />
+                    <strong>{label}</strong>
+                    <span className="num">{(plan.totalGb - plan.doneGb).toFixed(1)} GB</span>
+                    <span className="soft">{model.name.split(" (")[0]}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : chosen ? <strong>{chosen.name}</strong> : null}
+          {d.state === "missing" ? null : <>
           <div className="ready-numbers">
             <span className="ready-pct num">{d.state === "done" ? "Done" : `${pct}%`}</span>
             <span className="soft">
@@ -298,6 +326,7 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
             </span>
           </div>
           <Progress value={d.progress} label="Download progress" />
+          </>}
           <div className="ready-foot">
             <span className="soft">
               {d.state === "downloading"
@@ -308,14 +337,14 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
                     ? d.message ?? "The download stopped. Check the internet connection and try again."
                     : d.state === "done"
                       ? "You will not need to do this again."
-                      : `${d.totalGb.toFixed(1)} GB. ${durationLabel((d.totalGb * 1e9) / 12.5e6)} on a fast home connection (100 megabits a second); longer on a slower one.`}
+                      : `${leftGb.toFixed(1)} GB${d.ids.length > 1 ? " including specialist models" : ""}. ${durationLabel((leftGb * 1e9) / 12.5e6)} at 100 Mbps.`}
             </span>
             {d.state === "downloading" ? (
               <Button size="sm" variant="quiet" icon="pause" onClick={pause}>
                 Pause
               </Button>
             ) : d.state === "paused" || d.state === "missing" || d.state === "error" ? (
-              <Button size="sm" variant={d.state === "missing" ? "primary" : "secondary"} icon={d.state === "missing" ? "download" : "play"} onClick={start}>
+              <Button size="sm" variant={d.state === "missing" ? "primary" : "secondary"} icon={d.state === "missing" ? "download" : "play"} busy={starting} onClick={start}>
                 {d.state === "missing" ? "Start download" : d.state === "error" ? "Try again" : "Resume"}
               </Button>
             ) : null}
@@ -326,7 +355,9 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
       {d && d.state !== "done" ? (
         <p className="ready-meanwhile">
           <Icon name="checkCircle" size={16} />
-          You can carry on and add records while this downloads. Answers, explanations and visit briefs start working when it finishes.
+          {d.state === "downloading"
+            ? "You can add records while the download runs. Ask Haven will be ready when it finishes."
+            : "Continue with records only, or start the download now. You can add answers later in Settings."}
         </p>
       ) : null}
       <div className="welcome-actions">
@@ -437,13 +468,25 @@ export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
     }
   };
 
+  if (status.sample) {
+    return <div className="welcome">
+      <div className="welcome-top" aria-hidden="true" />
+      <div className="welcome-inner">
+        <div className="welcome-step">
+          <Agreement next={() => onDone({ ...status, consent_accepted: true, onboarding_done: true })}
+            back={supportsSource("closeSample") ? closeSample : undefined} />
+        </div>
+      </div>
+    </div>;
+  }
+
   return (
     <div className="welcome">
       <div className="welcome-top" aria-hidden="true" />
       <div className={`welcome-inner welcome-${step}`}>
         {step !== "promise" ? <Steps step={step} /> : null}
         <div className="welcome-step" key={step}>
-          {step === "promise" ? <Promise_ next={() => go("agreement")} /> : null}
+          {step === "promise" ? <Introduction next={() => go("agreement")} /> : null}
           {step === "agreement" ? <Agreement next={() => go("family")} back={() => go("promise")} /> : null}
           {step === "family" ? <FamilyStep next={() => go("ready")} back={() => go("agreement")} /> : null}
           {step === "ready" ? <ReadyStep next={() => go("records")} back={() => go("family")} /> : null}

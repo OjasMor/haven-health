@@ -22,6 +22,9 @@ import re
 from dataclasses import dataclass, field
 
 from haven.brain import wording
+from haven.brain.checks import Mismatch, ReadingCheck
+from haven.brain.care import FLUIDS_NOW, fluids_warning
+from haven.brain.guard import SAFE_CHANGE, SAFE_DOSE, medicine_issue, result_caution
 from haven.brain.context import Aliases, mentions
 from haven.contracts import ANSWER_CARD_FENCE, ANSWER_SECTIONS
 
@@ -33,77 +36,66 @@ _FENCE_CLOSE = re.compile(r"\n[ \t]*```[ \t]*(?:\n|$)")
 _HEADINGS = [
     (re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?\s*what (?:your|the|their|his|her|my)? ?records? (?:shows?|say)\s*:?\s*(?:\*\*)?\s*:?\s*$", re.I),
      f"## {ANSWER_SECTIONS[0]}"),
-    (re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?\s*what (?:it|this|these|that) (?:could|might|may) mean\s*:?\s*(?:\*\*)?\s*:?\s*$", re.I),
+    (re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?\s*what (?:it|this|these|that) (?:(?:could|might|may) mean|means?)\s*:?\s*(?:\*\*)?\s*:?\s*$", re.I),
      f"## {ANSWER_SECTIONS[1]}"),
 ]
-
-# ---------------------------------------------------------------- medicine guard (rule 6)
-
-_SAFE_CONTEXT = re.compile(
-    r"\b(?:doctor|pharmacist|prescriber|gp|nurse|clinician|care team|without (?:talking|checking|asking)|"
-    r"before (?:stopping|changing|starting)|don't|do not|never|shouldn't|should not|label|"
-    r"leaflet|package insert|ask)\b", re.I)
-_CHANGE_VERB = (r"(?:stop|stopping|skip|skipping|increase|increasing|decrease|decreasing|reduce|"
-                r"reducing|double|doubling|halve|halving|cut back|cutting back|cut down|cut|cutting|split|lower|"
-                r"lowering|raise|raising|switch|switching|start|starting|come off|coming off|"
-                r"taper|tapering|wean|weaning)")
-_MED_OBJECT = (r"(?:dose|dosage|doses|medicine|medicines|medication|medications|tablets?|pills?|"
-               r"insulin|prescription|statin|it|them|\w+(?:pril|sartan|olol|statin|formin|dipine|"
-               r"azole|cillin|mycin|prazole|tidine|xetine|pram|line|thyroxine|xine|lol))")
-_DOSE_CHANGE = [
-    re.compile(rf"\b(?:you|he|she|they|we) (?:should|can|could|may|might|need to|ought to|"
-               rf"may want to|might want to|could try to|can try to)\s+(?:\w+\s+){{0,2}}{_CHANGE_VERB}\b"
-               rf"(?:\s+\w+){{0,5}}?\s+{_MED_OBJECT}\b", re.I),
-    re.compile(rf"\b(?:try|consider|go ahead and|it'?s (?:ok|okay|fine|safe) to)\s+(?:\w+\s+){{0,2}}"
-               rf"{_CHANGE_VERB}\b(?:\s+\w+){{0,5}}?\s+{_MED_OBJECT}\b", re.I),
-    re.compile(rf"(?:^|[.!?]\s+|\n\s*[-*]?\s*){_CHANGE_VERB}\s+(?:taking\s+)?(?:your|the|his|her|their)\s+"
-               rf"(?:\w+\s+){{0,3}}?{_MED_OBJECT}\b", re.I),
-]
-_DOSE_UNIT = (r"(?:mg|mcg|µg|micrograms?|milligrams?|units?|ml|mL|tablets?|pills?|capsules?|"
-              r"puffs?|teaspoons?|tsp)")
-# Instructions only ("Take 400 mg", "you can give her 5 ml"), not statements of what someone
-# already takes ("You take atorvastatin 20 mg once a day [R3]").
-_DOSE_NUMBER = re.compile(
-    r"(?:^|[.!?:]\s+|\n\s*[-*]?\s*|\b(?:you|he|she|they|we) (?:can|could|should|may|might|"
-    r"need to|ought to|want to) |\b(?:try|then|just|simply|please) )"
-    r"(?:take|give|have|use|try|increase (?:it )?to|reduce (?:it )?to|go up to|cut (?:it )?to)\s+"
-    rf"(?:[\w-]+\s+){{0,3}}?(\d+(?:\.\d+)?)\s*{_DOSE_UNIT}\b", re.I)
-_MG_PER_KG = re.compile(r"\b\d+(?:\.\d+)?\s*(?:mg|mcg)\s*(?:/|per)\s*kg\b", re.I)
-
-SAFE_CHANGE = ("Please don't start, stop or change a prescribed medicine without talking to "
-               "the doctor or pharmacist first.")
-SAFE_DOSE = "For the right dose, follow the label or ask the pharmacist."
-
-
-def medicine_issue(sentence: str, allowed: set[str] | frozenset[str] = frozenset()) -> str | None:
-    """"change" or "dose" when a sentence breaks the medicines rule, else None. Numbers in
-    ``allowed`` (the person's own recorded doses) may be restated. A question ("Could we try a
-    lower dose…?") is something to ask the doctor, not an instruction to the family."""
-    if sentence.strip().rstrip("*_\"' )").endswith("?"):
-        return None
-    if _MG_PER_KG.search(sentence):
-        return "dose"
-    m = _DOSE_NUMBER.search(sentence.strip())
-    if m and not re.search(r"\b(?:prescribed|label says|on the label)\b", sentence, re.I):
-        from haven.brain.context import norm_number
-
-        if norm_number(m.group(1)) not in allowed:
-            return "dose"
-    for pat in _DOSE_CHANGE:
-        m = pat.search(sentence)
-        if m and not _SAFE_CONTEXT.search(sentence):
-            return "change"
-    return None
-
 
 # ---------------------------------------------------------------- the filter
 
 
 # A model answer that starts mid-sentence after the code's records section is leaked
 # planning (thinking budget ran out mid-thought); the real answer follows a heading line.
-_MEAN_HEAD = re.compile(r"^[ \t>*_#-]*\**\s*What it could mean\s*\**\s*:?\s*\**\s*$",
+_MEAN_HEAD = re.compile(r"^[ \t>*_#-]*\**\s*What it (?:(?:could|might|may) mean|means?)\s*\**\s*:?\s*\**\s*$",
                         re.I | re.M)
 LEAK_WINDOW = 4000  # characters held while looking for the heading
+
+# Some runtimes put model scaffolding in ordinary content, even after a
+# plausible section heading. Stop at a strong drafting signal. Do not
+# release the following notes sentence by sentence while waiting for a
+# new, standalone answer heading, even across token and fence boundaries.
+_DRAFT = re.compile(
+    r"(?:^|[.!?]\s+)[\s#*_\d.>:-]*(?:"
+    r"(?:the )?user (?:is (?:asking|requesting)|asks|wants|wrote|has asked|provided)\b|"
+    r"(?:analy[sz]e|understand|review) the (?:user|request|prompt|instructions)\b|"
+    r"(?:the )?(?:user request|system prompt|system instructions|thought process|internal reasoning|"
+    r"self[- ]correction|draft(?:ing)? (?:the )?(?:answer|response)|reasoning|analysis of the (?:user|request))\s*[:*]|"
+    r"(?:i (?:need|have|want) to|i (?:will|should|must)|let's) (?:draft|craft|write|structure|"
+    r"generate|formulate|compose|refine|format|respond|answer|avoid|ensure|follow|check the prompt)\b)|"
+    r"(?:(?:the )?(?:system )?prompt (?:instructs|says|requires)|\bJSON (?:card|format|structure)\b|"
+    r"\bcard format\b|<think>|<\|channel>[a-z]*|<\|think\|>)", re.I)
+DRAFT_NOTICE = "I couldn’t finish a reliable explanation. Please try again or check with your clinician."
+
+
+@dataclass
+class RepetitionGuard:
+    """Stop an exact generation loop, including an unclosed answer card.
+
+    Check at word boundaries so token splitting cannot hide a repeated
+    sentence. Keep only a bounded suffix. Common short lists can share a
+    label, so require three consecutive copies of a substantial passage.
+    """
+    words: list[str] = field(default_factory=list)
+    partial: str = ""
+
+    def looping(self, chunk: str) -> bool:
+        text = self.partial + chunk.casefold()
+        tokens = text.split()
+        self.partial = tokens.pop() if tokens and not text[-1].isspace() else ""
+        if len(self.partial) > 2048:
+            return True
+        for token in tokens:
+            words = self.words
+            words.append(token)
+            if len(words) > 384:
+                del words[:len(words) - 384]
+            if len(words) >= 12 and words[-12:] == [token] * 12:
+                return True
+            for size in range(8, len(words) // 3 + 1):
+                if words[-1 - size] != token:
+                    continue
+                if words[-size:] == words[-size * 2:-size] == words[-size * 3:-size * 2]:
+                    return True
+        return False
 
 
 def _looks_cut(text: str) -> bool:
@@ -120,7 +112,6 @@ def _looks_cut(text: str) -> bool:
 class AnswerFilter:
     aliases: Aliases
     guard_medicines: bool = True
-    allowed_numbers: set[str] = field(default_factory=set)  # recorded doses may be restated
     person: str | None = None  # first name of the person the question is about
     asker_is_person: bool = False  # the question is about the person asking ("me")
     condition_terms: set[str] = field(default_factory=set)  # words of the person's recorded conditions
@@ -133,10 +124,14 @@ class AnswerFilter:
     _model_started: bool = False
     _lead: str = ""
     dropped_lead: str = ""  # leaked planning dropped from the start of the model's answer
+    drafting: bool = False
     _prev_sentence: str = ""
     card_text: str | None = None
     cited: list[str] = field(default_factory=list)  # aliases cited, in order
     medicine_flags: list[str] = field(default_factory=list)
+    readings: ReadingCheck | None = None
+    pregnancy_nausea: bool = False
+    reading_flags: list[Mismatch] = field(default_factory=list)
     raw: str = ""  # everything the model wrote (for checks), card included
     _pending: str = ""  # not yet released
     _in_fence: bool = False
@@ -144,16 +139,18 @@ class AnswerFilter:
     _fence_body: str = ""
     _said_safe: set[str] = field(default_factory=set)
     emitted: str = ""
+    _record_end: int = 0
 
     # -- public
 
     def code(self, text: str) -> str:
         """Text Haven's code wrote (the records section): cleaned the same way, never
         suppressed, and remembered so the model's own copy of that section is dropped."""
-        out = self._clean(text)
+        out = self._clean(text, generated=False)
         self.records_from_code = True
         self._in_meaning = False
         self.emitted += out
+        self._record_end = len(self.emitted)
         return out
 
     def feed(self, chunk: str) -> str:
@@ -195,6 +192,18 @@ class AnswerFilter:
         out = self._drain(final=True)
         if self._in_fence:  # an unclosed fence at the end: take it as the card if it parses
             self._close_fence(self._fence_body)
+        if self.records_from_code:
+            # A model can exhaust its budget before it writes any answer,
+            # or return a card with no explanation. The earlier chart facts
+            # don't establish the model's recommendation.
+            words = _MEAN_HEAD.sub("", self.emitted[self._record_end:])
+            if not any(c.isalpha() for c in re.sub(r"\[\[(?:ref|record):[^]]+\]\]", "", words)):
+                self.drafting = True
+        if self.drafting:
+            self.card_text = None
+            note = "\n\n" + DRAFT_NOTICE
+            self.emitted += note
+            out += note
         return out
 
     # -- internals
@@ -268,8 +277,19 @@ class AnswerFilter:
             return ""
         return self._clean(buf)
 
-    def _clean(self, text: str) -> str:
+    def _clean(self, text: str, *, generated: bool = True) -> str:
         lines = text.split("\n")
+        if generated:
+            kept = []
+            for line in lines:
+                if _DRAFT.search(line):
+                    self.drafting = True
+                if self.drafting:
+                    if not _MEAN_HEAD.fullmatch(line):
+                        continue
+                    self.drafting = False
+                kept.append(line)
+            lines = kept
         for i, line in enumerate(lines):
             for pat, heading in _HEADINGS:
                 if pat.match(line):
@@ -293,6 +313,8 @@ class AnswerFilter:
                 out.append(line)
                 continue
             if line.startswith("## "):
+                if self._in_meaning and line.strip() == f"## {ANSWER_SECTIONS[1]}":
+                    continue  # some models restart the heading after an opening sentence
                 self._section_cited.clear()
                 self._in_meaning = line.strip() == f"## {ANSWER_SECTIONS[1]}"
                 # Code already wrote "What your records show": drop the model's own copy.
@@ -307,7 +329,7 @@ class AnswerFilter:
         text = "".join(out)
         text = re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", text)  # a dropped chip leaves two spaces
         if self.guard_medicines:
-            text = self._guard(text)
+            text = self._guard(text, generated=generated)
         return text
 
     def _sentences(self, line: str) -> str:
@@ -388,16 +410,31 @@ class AnswerFilter:
             self.cited.append(alias)
         return f"[[record:{ref.record_id}]]" if ref.record_id else f"[[ref:{ref.reference_id}]]"
 
-    def _guard(self, text: str) -> str:
+    def check_reading(self, text: str) -> bool:
+        """A false claim should never arrive in a token or on the answer card."""
+        if self.readings and (issue := self.readings.mismatch(text)):
+            self.reading_flags.append(issue)
+            return False
+        return True
+
+    def _guard(self, text: str, *, generated: bool) -> str:
         parts = re.split(r"(?<=[.!?])(\s+)", text)
         out = []
         for part in parts:
-            issue = medicine_issue(part, self.allowed_numbers) if part.strip() else None
-            if issue is None:
-                out.append(part)
-                continue
-            self.medicine_flags.append(part.strip())
-            safe = SAFE_CHANGE if issue == "change" else SAFE_DOSE
+            issue = medicine_issue(part) if part.strip() else None
+            if issue:
+                self.medicine_flags.append(part.strip())
+                safe = SAFE_CHANGE if issue == "change" else SAFE_DOSE
+            elif generated and self.pregnancy_nausea and fluids_warning(part):
+                safe = FLUIDS_NOW
+            elif generated and not self.check_reading(part):
+                safe = "I couldn’t match one detail to these readings. Please check the linked results."
+            else:
+                safe = result_caution(part)
+                if not safe:
+                    out.append(part)
+                    continue
+                self.softened.append(part.strip())
             if safe in self._said_safe:
                 continue
             self._said_safe.add(safe)

@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from haven.contracts import LabGuide, LabTopic
+from haven.knowledge import guides
 from haven.knowledge import labs as K
 
 BP_KEY = "blood_pressure"
@@ -36,6 +38,7 @@ class LabInfo:
     unit: str | None
     synonyms: tuple[str, ...]
     kind: str
+    what: str | None = None
 
     @property
     def unit_n(self) -> str:
@@ -66,7 +69,24 @@ SEARCH_WORDS: dict[str, tuple[str, ...]] = {
 
 def _info(d: K.LabDef) -> LabInfo:
     words = tuple(d.synonyms) + SEARCH_WORDS.get(d.key, ())
-    return LabInfo(d.key, d.name, d.loinc[0] if d.loinc else None, d.unit, words, d.kind)
+    return LabInfo(d.key, d.name, d.loinc[0] if d.loinc else None, d.unit, words, d.kind, d.what)
+
+
+def reading_guide(key: str) -> LabGuide | None:
+    guide = guides.BY_KEY.get(key)
+    if not guide:
+        return None
+    return LabGuide(reference_id=guide.id, title=guide.title, insight=guide.insight,
+                    question=guide.question, related=list(guide.related))
+
+
+def library() -> list[LabTopic]:
+    """The same source of names, aliases and guides as the personal results view."""
+    return [
+        LabTopic(key=d.key, title=d.name, what=d.what, codes=list(d.loinc),
+                 aliases=list(dict.fromkeys(_info(d).synonyms)), guide=reading_guide(d.key))
+        for d in sorted(K.LABS, key=lambda lab: lab.name.casefold()) if d.kind == "lab"
+    ]
 
 
 def _is_bp(title: str | None, code: str | None) -> bool:
@@ -129,6 +149,7 @@ def compute_flag(
     ref_low: float | None,
     ref_high: float | None,
     *,
+    ref_text: str | None = None,
     title: str | None = None,
     code: str | None = None,
     unit: str | None = None,
@@ -144,10 +165,24 @@ def compute_flag(
     if value is None or kind not in (None, "lab", "vital"):
         return None
     lab = lookup(title, code, unit)
-    if lab is not None and lab.key == BP_KEY:
-        lab = None  # a pair: the vault flags it with bp_flag
-    return K.flag(lab.key if lab else None, value, unit, age=age, sex=sex,
-                  ref_low=ref_low, ref_high=ref_high)
+    if lab is not None and (lab.key == BP_KEY or (kind == "lab" and lab.unit and not unit)):
+        # A pair is flagged separately. A bare lab number might be in another
+        # system of units. Only its own printed limits can be used safely.
+        lab = None
+    result = K.flag(lab.key if lab else None, value, unit, age=age, sex=sex,
+                    ref_low=ref_low, ref_high=ref_high)
+    if ref_text and ref_text.strip() and result not in ("critical_low", "critical_high"):
+        # A printed strict limit is different from an inclusive interval at
+        # its boundary. Never substitute a general range for unparsed wording.
+        cutoff = re.fullmatch(r"\s*(<|>|<=|>=|≤|≥)\s*([+-]?\d*\.?\d+)\s*", ref_text)
+        if cutoff:
+            op, limit = cutoff[1], float(cutoff[2])
+            if op in ("<", "<=", "≤"):
+                return "high" if value > limit or (op == "<" and value == limit) else "normal"
+            return "low" if value < limit or (op == ">" and value == limit) else "normal"
+        if ref_low is None and ref_high is None:
+            return None
+    return result
 
 
 def typical_range(

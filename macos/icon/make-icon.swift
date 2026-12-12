@@ -25,18 +25,18 @@ func font(_ size: CGFloat) -> CTFont {
     return CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(base, attrs), size, nil)
 }
 
-func render(_ px: Int) -> Data {
+func render(_ px: Int, phone: Bool = false) -> Data {
     let s = CGFloat(px) / 1024
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
     let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        bitmapInfo: (phone ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue)!
     ctx.scaleBy(x: s, y: s)
     ctx.setAllowsAntialiasing(true)
     ctx.interpolationQuality = .high
 
     // Tile on Apple's icon grid: 824 pt body, centred, continuous-looking corners.
-    let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let path = CGPath(roundedRect: body, cornerWidth: 186, cornerHeight: 186, transform: nil)
+    let body = phone ? CGRect(x: 0, y: 0, width: 1024, height: 1024) : CGRect(x: 100, y: 100, width: 824, height: 824)
+    let path = CGPath(roundedRect: body, cornerWidth: phone ? 0 : 186, cornerHeight: phone ? 0 : 186, transform: nil)
 
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: hex(0x000000, 0.28))
@@ -52,13 +52,15 @@ func render(_ px: Int) -> Data {
     let glow = CGGradient(colorsSpace: cs, colors: [hex(0xD9AB94, 0.12), hex(0xD9AB94, 0)] as CFArray, locations: [0, 1])!
     ctx.drawRadialGradient(glow, startCenter: CGPoint(x: 512, y: 260), startRadius: 0,
                            endCenter: CGPoint(x: 512, y: 260), endRadius: 520, options: [])
-    // Hairline highlight on the top edge.
-    ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 185, cornerHeight: 185, transform: nil))
-    ctx.setStrokeColor(hex(0xFFFFFF, 0.10)); ctx.setLineWidth(3); ctx.strokePath()
+    // The phone supplies its own icon mask and highlight.
+    if !phone {
+        ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 185, cornerHeight: 185, transform: nil))
+        ctx.setStrokeColor(hex(0xFFFFFF, 0.10)); ctx.setLineWidth(3); ctx.strokePath()
+    }
     ctx.restoreGState()
 
     // "h." in Fraunces: ivory h, clay full stop.
-    let f = font(600)
+    let f = font(phone ? 685 : 600)
     let text = NSMutableAttributedString(string: "h.", attributes: [
         NSAttributedString.Key(kCTFontAttributeName as String): f,
         NSAttributedString.Key(kCTForegroundColorAttributeName as String): hex(0xF8F6F0),
@@ -76,6 +78,11 @@ func render(_ px: Int) -> Data {
     let image = ctx.makeImage()!
     let rep = NSBitmapImageRep(cgImage: image)
     return rep.representation(using: .png, properties: [:])!
+}
+
+if ProcessInfo.processInfo.environment["HAVEN_PHONE_ICON"] == "1" {
+    try! render(1024, phone: true).write(to: outDir.appendingPathComponent("Haven.png"))
+    exit(0)
 }
 
 for px in [16, 32, 64, 128, 256, 512, 1024] {

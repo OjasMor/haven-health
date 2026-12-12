@@ -81,7 +81,7 @@ def _unsupported(p: Path) -> str:
     if ext in (".doc", ".pages", ".odt"):
         return "Haven cannot read this word-processor format yet. Save it as a PDF or a .docx and add that instead."
     if ext in (".xls", ".xlsx", ".numbers"):
-        return "Haven cannot read spreadsheets yet. Save it as a PDF and add that instead."
+        return "For lab results, export this spreadsheet as CSV with Test and Result columns. You can also save it as a PDF."
     if ext in (".mov", ".mp4", ".m4v", ".avi"):
         return "Haven does not keep videos. A photo or a PDF works instead."
     return "Haven does not know how to read this kind of file."

@@ -24,30 +24,36 @@ router = APIRouter(prefix="/api/members", tags=["family"], responses=ERROR_RESPO
 
 @router.get("", response_model=list[Member])
 def list_members(request: Request, include_archived: bool = False) -> list[Member]:
-    return vault(request).list_members(include_archived=include_archived)
+    return [m.for_display() for m in vault(request).list_members(include_archived=include_archived)]
 
 
 @router.post("", response_model=Member, status_code=201)
 def create_member(body: MemberCreate, request: Request) -> Member:
-    return vault(request).create_member(body)
+    v = vault(request)
+    if body.photo_file_id:
+        v.check_file_access(body.photo_file_id)
+    return v.create_member(body)
 
 
 # Declared before /{member_id} so "archived" is never read as an id.
 @router.get("/archived", response_model=list[Member])
 def list_archived(request: Request) -> list[Member]:
     """People removed from the family list (kept, with their records), newest first."""
-    return sorted(vault(request).archived_members(), key=lambda m: m.archived_at or "", reverse=True)
+    return sorted((m.for_display() for m in vault(request).archived_members()),
+                  key=lambda m: m.archived_at or "", reverse=True)
 
 
 @router.get("/{member_id}", response_model=Member)
 def get_member(member_id: str, request: Request) -> Member:
-    return vault(request).get_member(member_id)
+    return vault(request).get_member(member_id).for_display()
 
 
 @router.patch("/{member_id}", response_model=Member)
 def update_member(member_id: str, body: MemberPatch, request: Request) -> Member:
     v = vault(request)
     v.check_access(member_id)
+    if body.photo_file_id:
+        v.check_file_access(body.photo_file_id)
     return v.update_member(member_id, body)
 
 

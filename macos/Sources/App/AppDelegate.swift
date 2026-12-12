@@ -5,11 +5,16 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var controller: AppController!
+    private var tour: AppController?
+    private var endingTour = false
+    private var front: AppController { if let tour, tour.window.isKeyWindow { return tour }; return controller }
     private var pendingOpen: [URL] = []
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         controller = AppController()
+        controller.onOpenSample = { [weak self] in self?.showSample(nil) }
+        controller.onClose = { [weak self] in self?.tour?.window.close() }
         NSApp.mainMenu = buildMenu()
     }
 
@@ -52,11 +57,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        controller.shutdown { NSApp.reply(toApplicationShouldTerminate: true) }
+        let group = DispatchGroup()
+        for host in [controller, tour].compactMap({ $0 }) {
+            group.enter()
+            host.shutdown { group.leave() }
+        }
+        group.notify(queue: .main) { NSApp.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        tour?.killServerNow()
         controller.killServerNow()
     }
 
@@ -64,15 +75,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu actions routed to the page
 
-    @objc func showSettings(_ sender: Any?) { controller.sendCommand("settings") }
-    @objc func addRecord(_ sender: Any?) { controller.sendCommand("add-record") }
-    @objc func focusAsk(_ sender: Any?) { controller.sendCommand("ask") }
-    @objc func zoomIn(_ sender: Any?) { controller.zoomIn(sender) }
-    @objc func zoomOut(_ sender: Any?) { controller.zoomOut(sender) }
-    @objc func actualSize(_ sender: Any?) { controller.actualSize(sender) }
-    @objc func reloadPage(_ sender: Any?) { controller.reloadPage(sender) }
-    @objc func printPage(_ sender: Any?) { controller.printPage(sender) }
-    @objc func openHelp(_ sender: Any?) { controller.openHelp(sender) }
+    @objc func showSample(_ sender: Any?) {
+        guard !endingTour else { return }
+        if let tour { tour.showWindow(); return }
+        let host = AppController(sample: true)
+        tour = host
+        host.onClose = { [weak self, weak host] in
+            guard let self, let host, !self.endingTour else { return }
+            self.endingTour = true
+            host.shutdown {
+                self.tour = nil
+                self.endingTour = false
+            }
+        }
+        host.showWindow()
+        host.start()
+    }
+
+    @objc func showSettings(_ sender: Any?) { front.sendCommand("settings") }
+    @objc func addRecord(_ sender: Any?) { front.sendCommand("add-record") }
+    @objc func focusAsk(_ sender: Any?) { front.sendCommand("ask") }
+    @objc func lockProtected(_ sender: Any?) { controller.sendCommand("lock-profiles") }
+    @objc func zoomIn(_ sender: Any?) { front.zoomIn(sender) }
+    @objc func zoomOut(_ sender: Any?) { front.zoomOut(sender) }
+    @objc func actualSize(_ sender: Any?) { front.actualSize(sender) }
+    @objc func reloadPage(_ sender: Any?) { front.reloadPage(sender) }
+    @objc func printPage(_ sender: Any?) { front.printPage(sender) }
+    @objc func openHelp(_ sender: Any?) { front.openHelp(sender) }
 
     @objc func showAbout(_ sender: Any?) {
         let credits = NSAttributedString(
@@ -113,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("About \(name)", #selector(showAbout(_:)), target: self),
             .separator(),
             item("Settings…", #selector(showSettings(_:)), ",", target: self),
+            item("Explore Sample Family", #selector(showSample(_:)), target: self),
             .separator(),
             servicesItem,
             .separator(),
@@ -127,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Add a Record…", #selector(addRecord(_:)), "n", target: self),
             item("Ask \(name)", #selector(focusAsk(_:)), "k", target: self),
             .separator(),
+            item("Lock Protected Profiles", #selector(lockProtected(_:)), "l", target: self),
             item("Print…", #selector(printPage(_:)), "p", target: self),
             .separator(),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),

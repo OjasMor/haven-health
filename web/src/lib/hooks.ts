@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "../api/client";
 
 export type Resource<T> = {
@@ -11,35 +11,28 @@ export type Resource<T> = {
 
 /** Load something and keep it; `deps` reloads it. Errors carry the server's plain words. */
 export function useResource<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[]): Resource<T> {
-  const [data, setData] = useState<T | undefined>(undefined);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Identity changes synchronously during render. An effect alone could
+  // show one person's results under another person's name for a frame,
+  // or leave them there indefinitely if the new request fails.
+  const key = useMemo(() => ({}), deps);
+  const [snapshot, setSnapshot] = useState<{ key: object; value?: T; error?: ApiError; loading?: boolean }>({ key, loading: true });
   const [tick, setTick] = useState(0);
-  const loadRef = useRef(load);
-  loadRef.current = load;
 
   useEffect(() => {
     const ctrl = new AbortController();
-    setLoading(true);
-    setError(null);
-    loadRef
-      .current(ctrl.signal)
-      .then((value) => {
-        if (!ctrl.signal.aborted) setData(value);
-      })
-      .catch((err: unknown) => {
-        if (ctrl.signal.aborted) return;
-        setError(toApiError(err));
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false);
-      });
+    setSnapshot((prev) => ({ key, loading: true, value: prev.key === key ? prev.value : undefined }));
+    load(ctrl.signal).then(
+      (value) => { if (!ctrl.signal.aborted) setSnapshot({ key, value }); },
+      (err) => { if (!ctrl.signal.aborted) setSnapshot({ key, error: toApiError(err) }); },
+    );
     return () => ctrl.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
+    // The caller declares the dependencies of its load function.
+  }, [key, tick]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  return { data, error, loading, reload, set: setData };
+  const set = useCallback((value: T) => setSnapshot((prev) => prev.key === key ? { key, value } : prev), [key]);
+  const current = snapshot.key === key ? snapshot : undefined;
+  return { data: current?.value, error: current?.error ?? null, loading: !current || !!current.loading, reload, set };
 }
 
 export function toApiError(err: unknown): ApiError {

@@ -302,6 +302,7 @@ def create_app(
     import_queue: ImportQueue | None = None,
     brain: Brain | None = None,
     shell_secret: str | None = None,
+    sample: bool = False,
 ) -> FastAPI:
     """Assemble the app. ``vault_dir`` defaults to ``config.vault_dir()`` (``HAVEN_HOME``);
     ``token`` defaults to a fresh random one (read it back from ``app.state.services.token``).
@@ -348,6 +349,11 @@ def create_app(
     # Added before the token check, so it runs inside it: no key is still 401 first.
     from haven.api.consent import ConsentGate
 
+    app.state.sample = sample
+    if sample:
+        from haven.sample import SampleGuard
+
+        app.add_middleware(SampleGuard)
     app.add_middleware(ConsentGate)
     app.add_middleware(TokenAuthMiddleware, token=token)
     return app

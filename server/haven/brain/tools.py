@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from haven.brain.context import Aliases, Context, _record_line, lab_fact, numbers_in
+from haven.brain.context import Aliases, Context, _record_line, document_text, lab_fact, numbers_in
 from haven.contracts import Member, ToolCall, ToolSpec, Vault
 from haven.errors import HavenError
 from haven.knowledge import calculators as calc
@@ -217,11 +217,13 @@ class Toolbox:
                     if fact is None:
                         continue
                     pts = "; ".join(
-                        f"{p.date}: {p.value:g}" + (f"/{p.value2:g}" if p.value2 is not None else "")
+                        f"{p.date or 'date unknown'}: "
+                        + (f"{p.value:g} {s.unit or ''}" if p.value is not None
+                           else f"{' '.join((p.text or '').split())[:160]} {p.original_unit or ''}")
                         + (f" ({p.flag})" if p.flag else "")
-                        for p in s.points[-12:] if p.value is not None)
+                        for p in s.points[-12:])
                     who = f"{m.name}: " if len(self.scope) > 1 else ""
-                    lines.append(f"{who}{fact.line}\nAll values ({s.unit or ''}): {pts}")
+                    lines.append(f"{who}{fact.line}\nRecent values: {pts}")
         if not lines:
             return self._result(f"No results for {test!r} in the records.")
         return self._result("\n".join(lines))
@@ -231,22 +233,21 @@ class Toolbox:
         if ref is None or ref.record_id is None:
             return self._result({"error": "Unknown tag. Use a tag like R3 from the facts."})
         rec = self.vault.get_record(ref.record_id)
-        if rec.member_id not in {m.id for m in self.scope}:
+        if rec.held or rec.member_id not in {m.id for m in self.scope}:
             return self._result({"error": "That record is not available here."})
+        # A literal line can contain a rejected previous result in the next
+        # column. Expose structured facts here. The person can open the page.
+        details = {k: v for k, v in (rec.detail or {}).items()
+                   if k not in {"evidence", "patient_named", "patient_read", "changes", "review_reason"}}
         info: dict[str, Any] = {
             "tag": record.upper(), "title": rec.title, "kind": rec.kind,
             "date": (rec.occurred_at or "")[:10] or None, "status": rec.status,
             "summary": rec.summary, "value": rec.value_num if rec.value_num is not None else rec.value_text,
             "unit": rec.unit, "range": [rec.ref_low, rec.ref_high] if (rec.ref_low or rec.ref_high) else rec.ref_text,
-            "flag": rec.flag, "details": rec.detail or None, "provider": rec.provider,
+            "flag": rec.flag, "details": details or None, "provider": rec.provider,
         }
-        if rec.file_id:
-            try:
-                text = self.vault.file_text(rec.file_id) or ""
-            except HavenError:
-                text = ""
-            if text:
-                info["document_text"] = text[:3000] + ("…" if len(text) > 3000 else "")
+        if text := document_text(self.vault, rec):
+            info["document_text"] = text[:3000] + ("…" if len(text) > 3000 else "")
         return self._result({k: v for k, v in info.items() if v not in (None, "", {}, [])})
 
     def _t_lookup_reference(self, topic: str = "", **_: Any) -> ToolResult:

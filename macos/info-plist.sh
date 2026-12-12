@@ -45,6 +45,9 @@ cat <<EOF
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>NSSupportsSuddenTermination</key><false/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Pair with your iPhone for one encrypted transfer of selected Apple Health readings, paper scans or a visit report.</string>
+  <key>NSBonjourServices</key><array><string>_haven-link._tcp</string></array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key><true/>
@@ -54,6 +57,7 @@ cat <<EOF
 EOF
 doc_type "PDF document" com.adobe.pdf
 doc_type "Image" public.image
+doc_type "Lab table" public.comma-separated-values-text public.tab-separated-values-text
 doc_type "Archive" public.zip-archive
 doc_type "Health record (XML)" public.xml
 doc_type "Health record (JSON)" public.json

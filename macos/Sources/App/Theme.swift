@@ -4,14 +4,14 @@ import AppKit
 import CoreText
 
 enum Theme {
-    static let ivory = dynamic(light: 0xF8F6F0, dark: 0x1A1C1A)
-    static let surface = dynamic(light: 0xFFFFFF, dark: 0x232623)
-    static let ink = dynamic(light: 0x292D2A, dark: 0xEFEBE2)
-    static let inkSoft = dynamic(light: 0x646A64, dark: 0xA7ABA3)
-    static let forest = dynamic(light: 0x30483D, dark: 0xA9C7B6)
-    static let onForest = dynamic(light: 0xFFFFFF, dark: 0x1A1C1A)
-    static let line = dynamic(light: 0xE4DDCE, dark: 0x353832)
-    static let clay = dynamic(light: 0xD9AB94, dark: 0xC99A84)
+    static let ivory = dynamic(light: 0xFBFCFA, dark: 0x121D20)
+    static let surface = dynamic(light: 0xFFFFFF, dark: 0x1B292D)
+    static let ink = dynamic(light: 0x152E31, dark: 0xEEF6F4)
+    static let inkSoft = dynamic(light: 0x53686A, dark: 0xAABBBA)
+    static let forest = dynamic(light: 0x006B64, dark: 0x81DBCA)
+    static let onForest = dynamic(light: 0xFFFFFF, dark: 0x10282A)
+    static let line = dynamic(light: 0xD8E3E0, dark: 0x36494D)
+    static let clay = dynamic(light: 0xDC8956, dark: 0xFFB986)
 
     static func hex(_ v: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,

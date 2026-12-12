@@ -247,6 +247,7 @@ class FhirResult:
     patient: PatientHint | None = None
     patients: int = 0
     skipped: int = 0
+    excluded_results: int = 0
     versions: set[str] = field(default_factory=set)
 
 
@@ -351,18 +352,44 @@ def _interp(res: dict) -> str | None:
 
 
 def _range(res: dict) -> tuple[float | None, float | None, str | None]:
-    for rr in as_list(res.get("referenceRange")):
-        if not isinstance(rr, dict):
-            continue
-        lo = qty(rr.get("low"))[0]
-        hi = qty(rr.get("high"))[0]
-        txt = clean_text(rr.get("text")) or None
-        if lo is not None or hi is not None or txt:
-            if txt is None and (lo is not None or hi is not None):
-                txt = f"{lo:g}-{hi:g}" if lo is not None and hi is not None else (
-                    f">={lo:g}" if lo is not None else f"<={hi:g}")
-            return lo, hi, txt
-    return None, None, None
+    """Only an unambiguous, unconditional reference interval in the result's unit."""
+    from haven.db.labcatalog import norm_unit
+
+    empty = None, None, None
+    ranges = as_list(res.get("referenceRange"))
+    if len(ranges) != 1 or not isinstance(ranges[0], dict):
+        return empty
+    rr = ranges[0]
+    if any(k in rr for k in ("appliesTo", "age", "meaning", "modifierExtension")):
+        return empty
+    if "type" in rr and cc_codes(rr["type"]) != ["normal"]:
+        return empty
+    unit = norm_unit(qty(res.get("valueQuantity"))[1])
+    for field in ("low", "high"):
+        if field in rr:
+            v, u, comp = qty(rr[field])
+            if v is None or comp or (u and norm_unit(u) != unit):
+                return empty
+    lo, hi = qty(rr.get("low"))[0], qty(rr.get("high"))[0]
+    if lo is not None and hi is not None and lo > hi:
+        return empty
+    txt = clean_text(rr.get("text")) or None
+    if not txt and (lo is not None or hi is not None):
+        txt = f"{lo:g}-{hi:g}" if lo is not None and hi is not None else (
+            f">={lo:g}" if lo is not None else f"<={hi:g}")
+    return lo, hi, txt
+
+
+def _observation_date(r: dict) -> str | None:
+    # Observation.issued is when the result was made available. Only use
+    # the actual effective date, never January 1 for a partial year.
+    for field in ("effectiveDateTime", "effectivePeriod", "effectiveInstant", "effective"):
+        v = r.get(field)
+        if isinstance(v, dict):
+            v = v.get("start")
+        if isinstance(v, str) and re.match(r"^\d{4}-\d\d-\d\d(?:[T ]|$)", v):
+            return plausible(parse_when(v))
+    return None
 
 
 def _value(res: dict) -> tuple[float | None, str | None, str | None]:
@@ -422,11 +449,30 @@ class Mapper:
         if fn is None:
             return
         st = status_code(r.get("status"))
+        if rt == "Observation" and (
+            st in SKIP_STATUS | {"registered", "preliminary", "partial", "canceled", "superseded"}
+            or "modifierExtension" in r or "dataAbsentReason" in r
+        ):
+            self.out.excluded_results += 1
+            self.out.skipped += 1
+            return
         if st in SKIP_STATUS or status_code(r.get("verificationStatus")) in SKIP_STATUS:
             self.out.skipped += 1
             return
+        start = len(self.out.drafts)
         try:
             fn(r)
+            if rt == "Observation" and st != "final":
+                for d in self.out.drafts[start:]:
+                    if d.kind not in ("lab", "vital"):
+                        continue
+                    state = st if st in {"corrected", "amended"} else "unknown"
+                    d.held = True
+                    d.detail["fhir_status"] = state
+                    d.detail["review_reason"] = (
+                        "The report does not say this is final. Verify it against the final report."
+                        if state == "unknown" else
+                        f"The lab marked this as {state}. Check the updated result and look for an older version.")
         except (TypeError, ValueError, AttributeError, KeyError):
             self.out.skipped += 1  # one odd resource never sinks the whole file
 
@@ -462,17 +508,21 @@ class Mapper:
         cats = _categories(r)
         title = cc_text(r.get("code")) or "Result"
         system, code = cc_code(r.get("code"))
-        when = when_of(r, "effectiveDateTime", "effectivePeriod", "effectiveInstant", "issued", "effective")
-        comps = [c for c in as_list(r.get("component")) if isinstance(c, dict)]
+        when = _observation_date(r)
+        comps = [c for c in as_list(r.get("component"))
+                 if isinstance(c, dict) and "modifierExtension" not in c and "dataAbsentReason" not in c]
         performer = self.provider(r, "performer")
         report = self.report_of.get(f"Observation/{r.get('id')}") or self.report_of.get(r.get("_fullUrl", ""))
         # Blood pressure: one paired vital
         comp_codes = {c2: c for c in comps for c2 in cc_codes(c.get("code"))}
         if code in _BP_PANELS or (_SYS in comp_codes and _DIA in comp_codes):
-            s = qty(comp_codes.get(_SYS, {}).get("valueQuantity"))[0]
-            d = qty(comp_codes.get(_DIA, {}).get("valueQuantity"))[0]
-            if s is not None or d is not None:
-                text = f"{s:g}/{d:g}" if s is not None and d is not None else None
+            from haven.db.labcatalog import norm_unit
+
+            s, su, sc = qty(comp_codes.get(_SYS, {}).get("valueQuantity"))
+            d, du, dc = qty(comp_codes.get(_DIA, {}).get("valueQuantity"))
+            if (s is not None and d is not None and not sc and not dc
+                    and norm_unit(su) == norm_unit(du) == "mmHg"):
+                text = f"{s:g}/{d:g}"
                 self.add(Draft(
                     kind="vital", title="Blood pressure", code_system="LOINC", code="85354-9",
                     occurred_at=when, value_num=s, value_text=text, unit="mmHg",
@@ -869,10 +919,81 @@ class Mapper:
         ))
 
 
+def check_patient(resources: Iterable[dict]) -> PatientHint | None:
+    """Check explicit Patient identities and clinical references without resolving URLs.
+
+    A reference can be a versioned URL, a relative Patient/<id>, a
+    Bundle fullUrl or an identifier. A contained resource has local scope.
+    """
+    from haven.importers.base import MixedPatients
+    from haven.importers.identity import PatientCheck
+
+    check = PatientCheck()
+    aliases: set[str] = set()
+    subjects: set[str] = set()
+    full_urls: set[str] = set()
+    patients = 0
+    for r in resources:
+        if not isinstance(r, dict):
+            continue
+        rt = r.get("resourceType")
+        if rt == "Patient":
+            check.observe(_patient_hint(r))
+            rid, url = r.get("id"), r.get("_fullUrl")
+            if isinstance(rid, str) and rid:
+                check.identifier("Patient", rid)
+                aliases.update(("Patient/" + rid, "urn:uuid:" + rid))
+            if isinstance(url, str) and url:
+                full_urls.add(url)
+                aliases.add(url)
+            if patients and (not rid or not aliases or len(full_urls) > 1):
+                raise MixedPatients()
+            patients += 1
+            continue
+        if not isinstance(rt, str) or not hasattr(Mapper, f"m_{rt}"):
+            continue
+        for field in ("subject", "patient"):
+            subject = r.get(field)
+            if not isinstance(subject, dict):
+                continue
+            identifier = subject.get("identifier")
+            if isinstance(identifier, dict):
+                check.identifier(identifier.get("system"), identifier.get("value"))
+            ref = subject.get("reference")
+            if not ref or not isinstance(ref, str):
+                continue
+            if ref.startswith("#"):
+                local = next((c for c in as_list(r.get("contained")) if isinstance(c, dict)
+                              and c.get("id") == ref[1:] and c.get("resourceType") == "Patient"), None)
+                if not local:
+                    raise MixedPatients()
+                check.observe(_patient_hint(local))
+            else:
+                subjects.add(re.sub(r"/_history/[^/]+$", "", ref.rstrip("/")))
+    # One absolute origin at most. Two providers can reuse the same local ID.
+    origins = {ref.rsplit("/Patient/", 1)[0] for ref in subjects | full_urls if "/Patient/" in ref}
+    if len(origins) > 1:
+        raise MixedPatients()
+    for ref in subjects:
+        if ref in aliases:
+            continue
+        m = re.search(r"(?:^|/)Patient/([^/]+)$", ref)
+        if m:
+            check.identifier("Patient", m[1])
+        elif ref.startswith("urn:uuid:"):
+            check.identifier("Patient", ref[len("urn:uuid:"):])
+        elif aliases or re.search(r"(?:^|/)(?:Group|Location|Device)/", ref):
+            raise MixedPatients()
+        else:
+            check.identifier("Patient", ref)
+    return check.patient
+
+
 def map_resources(resources: Iterable[dict], *, member_sex: str | None = None,
                   birth_date: str | None = None) -> FhirResult:
     """Map FHIR resources (any version, any order) to drafts. Pure: no vault, no files."""
     res = [r for r in resources if isinstance(r, dict)]
+    check_patient(res)
     idx = _Index()
     for r in res:
         idx.add(r)
@@ -952,10 +1073,7 @@ class FhirImporter(BaseImporter):
         return 0.0
 
     def identify(self, path: Path) -> PatientHint | None:
-        for r in iter_path_resources(path):
-            if r.get("resourceType") == "Patient":
-                return _patient_hint(r)
-        return None
+        return check_patient(iter_path_resources(path))
 
     async def run(self, ctx: JobContext) -> None:
         import asyncio
@@ -964,8 +1082,11 @@ class FhirImporter(BaseImporter):
         w = who(ctx.vault, ctx.member_id)
         result = await asyncio.to_thread(lambda: map_resources(
             iter_path_resources(ctx.path), member_sex=w.sex, birth_date=w.birth_date))
+        if result.excluded_results:
+            ctx.note = ("Haven left out incomplete, canceled or unsupported observations. "
+                        "Check the final report for any missing results.")
         if not result.drafts and not result.patients:
-            raise ImportProblem("Haven could not find any health records in this file.")
+            raise ImportProblem(ctx.note or "Haven could not find any health records in this file.")
         ctx.patient = result.patient
         ctx.title = "Health record" + (f" for {result.patient.name}" if result.patient and result.patient.name else "")
         ctx.progress(0.5, "Saving…", force=True)
@@ -973,6 +1094,7 @@ class FhirImporter(BaseImporter):
         def save() -> None:
             store_attachments(ctx, result)
             commit_drafts(ctx, result.drafts)
+            ctx.review = any(d.held for d in result.drafts)
 
         await asyncio.to_thread(save)
 

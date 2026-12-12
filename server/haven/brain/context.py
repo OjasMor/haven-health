@@ -16,8 +16,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 
-from haven.contracts import LabSeries, Member, Record, SourceRef, Vault
+from haven.contracts import LabPoint, LabSeries, Member, Record, SourceRef, Vault
 from haven.errors import HavenError
 from haven.knowledge import calculators as calc
 from haven.knowledge import labs
@@ -151,9 +152,20 @@ class Context:
     sources: list[SourceRef]  # what the brief was built from, for the `context` event
     numbers: set[str]  # every number that appears in the brief (for the number check)
     facts: list[LabFact] = field(default_factory=list)  # results with flags, for checks
+    selected_facts: list[LabFact] = field(default_factory=list)  # exact readings shared from Health
     locked_left_out: int = 0
     age_months: int | None = None
     sex: str | None = None
+    background: list[str] = field(default_factory=list)  # trusted, general reading guides
+
+    def readings_only(self) -> Context:
+        """A new citation space for an exact lab selection.
+
+        No old aliases, treatment history or numbers from other dates
+        are available to the answer, tool filter or independent check.
+        """
+        return Context(member=self.member, members=self.members, text="", aliases=Aliases(),
+                       sources=[], numbers=set(), age_months=self.age_months, sex=self.sex)
 
     @property
     def age_years(self) -> int | None:
@@ -167,7 +179,7 @@ class LabFact:
     member_name: str
     key: str
     name: str
-    value: float
+    value: float | None
     unit: str
     date: str
     flag: str | None
@@ -179,8 +191,15 @@ class LabFact:
     direction: str | None = None  # latest vs the one before, in words
     note: str | None = None  # a gentle note shown instead of a flag ("common in active people")
 
+    text: str | None = None
+    previous_alias: str | None = None
+    pressure_points: list[tuple[str, float, float]] = field(default_factory=list)
+    comparison_note: str | None = None
+
     @property
     def shown_value(self) -> str:
+        if self.value is None:
+            return self.text or ""
         if self.value2 is not None:
             return f"{_fmt(self.value)}/{_fmt(self.value2)} {labs.display_unit(self.unit)}".strip()
         return with_unit(self.value, self.unit)
@@ -213,8 +232,19 @@ def _fmt(v: float | None) -> str:
         return "?"
     if v == int(v):
         return str(int(v))
-    # Three places, so a urine specific gravity of 1.025 is not shown as 1.02 (QA pass 5).
-    return f"{v:.3f}".rstrip("0").rstrip(".")
+    # No display rounding of a printed result and no scientific notation for tiny values.
+    return format(Decimal(str(v)), "f")
+
+
+def difference(new: float, old: float) -> float:
+    """Subtract displayed decimals without re-rounding small changes to zero."""
+    return float(Decimal(str(new)) - Decimal(str(old)))
+
+
+def change_amount(delta: float, unit: str) -> str:
+    if unit == "%":
+        return f"{_fmt(abs(delta))} percentage point" + ("" if abs(delta) == 1 else "s")
+    return with_unit(abs(delta), unit)
 
 
 def _age_text(member: Member, today: date | None = None) -> tuple[str, int | None]:
@@ -311,6 +341,46 @@ def feet_inches(cm: float) -> str:
     return f"{inches // 12} ft {inches % 12} in"
 
 
+def _revision_note(p: LabPoint) -> str | None:
+    if p.revision == "unknown":
+        return "The final status of this result is unknown. Check the original report."
+    if p.revision:
+        return f"The source marked this result as {p.revision}. Check for an older version before comparing."
+    return None
+
+
+def _comparable_tail(series: LabSeries) -> tuple[list[LabPoint], str | None]:
+    """Don't draw a trend across a different lab, method, non-number or ambiguous date."""
+    last = series.latest
+    if revision := _revision_note(last):
+        return [last], revision
+    if not last.date:
+        return [], "The test date is missing."
+    points = [last]
+    reason = None
+    provider, code = last.provider, last.test_code
+    for p in reversed(series.points[:-1]):
+        if p.revision:
+            reason = "Check the status of the earlier report before comparing results."
+            break
+        if p.value is None or not p.date:
+            break
+        if p.date == points[-1].date:
+            if len(points) > 1:
+                points.pop()  # exclude this day rather than choosing an arbitrary reading
+            reason = "There are several readings on the same day."
+            break
+        if provider and p.provider and provider.strip().casefold() != p.provider.strip().casefold():
+            reason = "Earlier records list a different provider. Check whether the labs are comparable."
+            break
+        if code and p.test_code and code != p.test_code:
+            reason = "Earlier records use a different test code. Check whether the tests are comparable."
+            break
+        provider, code = provider or p.provider, code or p.test_code
+        points.append(p)
+    return list(reversed(points)), reason
+
+
 def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
              age_years: float | None, units: str = "us") -> LabFact | None:
     """One result line with a code-computed flag, the range in words and the trend."""
@@ -322,55 +392,54 @@ def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
     at_test = calc.age(member.birth_date, latest.date) if member.birth_date else None
     if at_test is not None and at_test.days >= 0:
         age_years = at_test.days / 365.25
-    if latest.value is None:
-        return None
     lab_def = lab_def0
     key = lab_def.key if lab_def else series.key
-    unit = series.unit or (lab_def.unit if lab_def else "")
+    unit = series.unit or ""
     try:
         rec = vault.get_record(latest.record_id) if latest.record_id else None
     except HavenError:
         rec = None
-    # The range printed on the report (on the record itself) wins; otherwise the table's
-    # band for the age on the test date. The series' range may be the table's at today's age.
-    printed_lo = rec.ref_low if rec is not None else series.ref_low
-    printed_hi = rec.ref_high if rec is not None else series.ref_high
-    if rec is not None and rec.unit and unit and labs.normalise_unit(rec.unit) != labs.normalise_unit(unit) and lab_def:
-        try:
-            printed_lo = None if printed_lo is None else labs.convert(printed_lo, rec.unit, unit, lab_def.key)
-            printed_hi = None if printed_hi is None else labs.convert(printed_hi, rec.unit, unit, lab_def.key)
-        except ValueError:
-            printed_lo = printed_hi = None
-    flag = labs.flag(key if lab_def else None, latest.value, unit, age=age_years,
-                     sex=member.sex, ref_low=printed_lo, ref_high=printed_hi)
-    flag = flag or latest.flag
-    if printed_lo is not None or printed_hi is not None:
-        lo, hi = printed_lo, printed_hi
-        if lo is not None and hi is not None and lo <= 0:
-            range_text = f"up to {with_unit(hi, unit)}"
-        elif lo is not None and hi is not None:
-            range_text = f"{_fmt(lo)} to {with_unit(hi, unit)}"
-        elif hi is not None:
-            range_text = f"under {with_unit(hi, unit)}"
-        else:
-            range_text = f"{with_unit(lo, unit)} or more"
-    elif lab_def and (rr := labs.reference_range(lab_def.key, age_years, member.sex)):
-        range_text = rr.text.replace("–", " to ").replace(" %", "%")
-    else:
-        range_text = None
-    if rec is None:
+    if rec is None or rec.member_id != member.id or rec.held:
         return None
     name = (labs.display_name(lab_def.key) if lab_def else None) or series.title
-    alias = aliases.record(rec, label=f"{name}, {long_date(latest.date)}")
-    note = labs.range_note(key if lab_def else None, latest.value, unit, age=age_years)
-    if note:
-        flag = "normal"
+    when = long_date(latest.date) or "date unknown"
+    alias = aliases.record(rec, label=f"{name}, {when}")
+    if latest.value is None:
+        if not latest.text:
+            return None
+        # Keep "<5" distinct from "5". Do not append the series' converted unit.
+        text = re.sub(r"[\[\]|\x60]", "", " ".join(latest.text.split()))[:160]
+        if rec.unit and re.match(r"^[<>≤≥=~]?\s*[0-9]", text):
+            text += " " + rec.unit.strip()
+        line = f'[{alias}] {name}, {when}: reported as “{text}”. Do not turn this into an exact number.'
+        if latest.flag:
+            line += f" Recorded flag: {latest.flag}."
+        revision = _revision_note(latest)
+        if revision:
+            line += " " + revision
+        return LabFact(alias=alias, record_id=rec.id, member_name=member.name, key=key,
+                       name=name, value=None, text=text, unit=rec.unit or "", date=latest.date,
+                       flag=latest.flag, range_text=None, trend_text=None, line=line, comparison_note=revision)
+    # The vault resolved this flag before rounding or changing units. Never
+    # re-judge a displayed number against a different range or assumed unit.
+    flag = latest.flag
+    lo, hi = series.ref_low, series.ref_high
+    if lo is not None and hi is not None:
+        range_text = f"{_fmt(lo)} to {with_unit(hi, unit)}" if lo else f"up to {with_unit(hi, unit)}"
+    elif hi is not None:
+        range_text = f"up to {with_unit(hi, unit)}"
+    elif lo is not None:
+        range_text = f"{with_unit(lo, unit)} or more"
+    else:
+        range_text = None
+    note = latest.note
     value2 = latest.value2 if getattr(latest, "value2", None) is not None else None
     shown = (f"{_fmt(latest.value)}/{_fmt(value2)} {labs.display_unit(unit)}".strip()
              if value2 is not None else with_unit(latest.value, unit))
     gloss = lab_def.what.rstrip(".") if lab_def and lab_def.what else ""
     head = f"[{alias}] {name}"
-    sentence = f"{head}: latest {shown} on {long_date(latest.date)}"
+    sentence = (f"{head}: latest {shown} on {when}" if latest.date
+                else f"{head}: {shown}, test date unknown")
     if value2 is not None and (age_years is None or age_years >= 13):
         # Blood pressure is judged on both numbers (2017 ACC/AHA): the category decides.
         category = calc.bp_category(latest.value, value2, age_years=age_years)
@@ -391,17 +460,34 @@ def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
         parts = [sentence + "."]
     trend_text = None
     direction = None
-    pts = [p for p in series.points if p.value is not None]
+    pts, comparison_note = _comparable_tail(series)
+    previous_alias = None
     if len(pts) >= 2:
+        if pts[-2].record_id:
+            try:
+                previous = vault.get_record(pts[-2].record_id)
+            except HavenError:
+                return None
+            if previous.member_id != member.id or previous.held:
+                return None
+            previous_alias = aliases.record(previous, label=f"{name}, {long_date(pts[-2].date)}")
         shown_pts = pts if len(pts) <= 5 else [pts[0], *pts[-3:]]
-        earlier = ", ".join(f"{_fmt(p.value)} in {month_year(p.date)}" for p in shown_pts[:-1])
+        if value2 is not None:
+            earlier = ", ".join(f"{_fmt(p.value)}/{_fmt(p.value2)} on {long_date(p.date)}"
+                                for p in shown_pts[:-1] if p.value2 is not None)
+        else:
+            earlier = ", ".join(f"{_fmt(p.value)} in {month_year(p.date)}" for p in shown_pts[:-1])
+        if previous_alias:
+            earlier += f" [{previous_alias}]"
         direction = (labs.describe_direction(key, pts[-2].value, pts[-1].value)
                      if lab_def else _plain_direction(pts[-2].value, pts[-1].value))
         prev, last = pts[-2].value, pts[-1].value
-        step = with_unit(round(last - prev, 2), unit) + (
+        delta = difference(last, prev)
+        step = (("-" if delta < 0 else "") + change_amount(delta, unit)) + (
             f", {round(100 * (last - prev) / abs(prev), 1):+g}%" if prev else "")
-        label = "Earlier top numbers" if value2 is not None else "Earlier results"
-        trend_text = f"{label}: {earlier}. Compared with the one before, the latest is {direction} ({step})."
+        label = "Earlier readings" if value2 is not None else "Earlier results"
+        subject = "latest top number" if value2 is not None else "latest"
+        trend_text = f"{label}: {earlier}. Compared with the one before, the {subject} is {direction} ({step})."
         try:
             t = calc.trend([(p.date, p.value) for p in pts])
             trend_text += (f" Since the first result in {month_year(pts[0].date)} it changed by "
@@ -417,17 +503,23 @@ def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
             # The phrase only: the model quoted an internal label ("mixed") back (Q8 pass 5).
             trend_text += f" Overall: {phrase} (use these words for the trend, not others)."
         parts.append(trend_text)
+    if comparison_note:
+        parts.append(comparison_note)
+    if latest.range_source == "guide":
+        parts.append("This is a general reference, not the lab's own interval.")
     if gloss:
         parts.append(f"What it measures: {gloss[:1].lower() + gloss[1:]}.")
     line = " ".join(parts)
     return LabFact(alias=alias, record_id=rec.id, member_name=member.name, key=key, name=name,
                    value=latest.value, unit=unit, date=latest.date, flag=flag,
                    range_text=range_text, trend_text=trend_text, line=line, value2=value2,
-                   points=[(p.date, p.value) for p in pts], direction=direction, note=note)
+                   points=[(p.date, p.value) for p in pts], direction=direction, note=note,
+                   pressure_points=[(p.date, p.value, p.value2) for p in pts if p.value2 is not None],
+                   previous_alias=previous_alias, comparison_note=comparison_note)
 
 
 def _plain_direction(old: float, new: float) -> str:
-    if old == 0 or abs(new - old) / abs(old) <= 0.03:
+    if old == new or (old and abs(new - old) / abs(old) <= 0.03):
         return "about the same"
     return "higher" if new > old else "lower"
 
@@ -464,7 +556,7 @@ def _record_line(alias: str, rec: Record, extra: str = "") -> str:
     if rec.value_text and rec.kind not in ("document", "note"):
         bits.append(rec.value_text)
     if when:
-        bits.append(f"Since {long_date(when)}" if rec.kind in ("medication", "condition") else long_date(when))
+        bits.append(f"Recorded {long_date(when)}" if rec.kind in ("medication", "condition") else long_date(when))
     if rec.status and rec.status not in ("active",):
         bits.append(rec.status.capitalize())
     if extra:
@@ -537,7 +629,7 @@ def _member_section(vault: Vault, member: Member, question: str, aliases: Aliase
             lines.extend(out)
 
     section("CONDITIONS:", ov.conditions, 12 if detail == "full" else 6)
-    section("MEDICINES (currently taking):", ov.medications, 15 if detail == "full" else 8)
+    section("MEDICINES (listed in the chart, current use unconfirmed):", ov.medications, 15 if detail == "full" else 8)
     section("ALLERGIES:", ov.allergies, 10)
     if not ov.allergies and detail == "full":
         lines.append("ALLERGIES: none recorded.")
@@ -609,6 +701,20 @@ def _neg_date(d: str) -> str:
     return "".join(chr(0x10FFFF - ord(c)) for c in (d or ""))
 
 
+def document_text(vault: Vault, rec: Record) -> str:
+    """Raw text belongs to the document. A checked lab line is never
+    permission to send its entire source (or rejected siblings) to a model.
+    """
+    if (not rec.file_id or rec.held or (rec.detail or {}).get("left_out")
+            or rec.kind not in ("document", "note", "imaging", "encounter", "procedure")):
+        return ""
+    try:
+        vault.check_file_access(rec.file_id)
+        return vault.file_text(rec.file_id) or ""
+    except HavenError:
+        return ""
+
+
 def _documents(vault: Vault, question: str, member_ids: list[str], aliases: Aliases,
                budget: _Budget, seen: set[str]) -> list[str]:
     if not question.strip():
@@ -624,13 +730,7 @@ def _documents(vault: Vault, question: str, member_ids: list[str], aliases: Alia
         if rec.id in seen or rec.kind in ("lab", "vital"):
             continue
         seen.add(rec.id)
-        excerpt = ""
-        if rec.kind in ("document", "note", "imaging", "encounter", "procedure") and rec.file_id:
-            try:
-                text = vault.file_text(rec.file_id) or ""
-            except HavenError:
-                text = ""
-            excerpt = _excerpt(text, question, 500)
+        excerpt = _excerpt(document_text(vault, rec), question, 500)
         line = "- " + _record_line(aliases.record(rec), rec, f'excerpt: "{excerpt}"' if excerpt else "")
         if not budget.take(line):
             break

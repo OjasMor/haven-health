@@ -242,3 +242,83 @@ def test_v3_encrypted_vault_gains_message_imports(tmp_path: Path) -> None:
     assert (msg.content, msg.attachments, msg.import_ids) == ("How is my LDL?", ["01F1"], [])
     assert v.get_import("01I1").origin == "a.zip"
     v.close()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("operation", ["get", "set"])
+def test_key_store_failure_never_opens_or_creates_plaintext(tmp_path, existing, operation):
+    from haven.db.keys import KeyStoreError
+
+    home = tmp_path / "vault"
+    path = home / "haven.db"
+    if existing:
+        plain = open_vault(home, encrypted=False, test=True)
+        _fill(plain)
+        plain.close()
+    before = path.read_bytes() if existing else None
+
+    class Denied:
+        kind = "keychain"
+
+        def get(self):
+            if operation == "get":
+                raise KeyStoreError("access denied")
+            return None
+
+        def set(self, key):
+            raise KeyStoreError("access denied")
+
+    with pytest.raises(KeyStoreError, match="access denied"):
+        open_vault(home, key_store=Denied())
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert not (home / "vault.key").exists()
+    assert not (home / ".encrypting").exists()
+    recovered = open_vault(home, test=True)
+    assert recovered.encrypted
+    assert len(recovered.list_members()) == int(existing)
+    recovered.close()
+
+
+def test_encryption_is_required_before_a_key_or_records_are_written(tmp_path, monkeypatch):
+    from haven.db import vault as module
+
+    monkeypatch.setattr(module, "encryption_available", lambda: False)
+    home = tmp_path / "vault"
+    with pytest.raises(module.EncryptionUnavailable):
+        open_vault(home, test=True)
+    assert not (home / "vault.key").exists() and not (home / "haven.db").exists()
+
+
+def test_development_environment_cannot_disable_encryption_in_default_home(tmp_path, monkeypatch):
+    from haven import config
+
+    home = tmp_path / "personal"
+    monkeypatch.setattr(config, "DEFAULT_HOME", home)
+    monkeypatch.setenv("HAVEN_ENCRYPT", "0")
+    v = open_vault(home, key_store=FileKeyStore(home / "qa.key"))
+    try:
+        assert v.encrypted and v.info().key_store == "file"
+        assert not db.is_plain_sqlite(home / "haven.db")
+    finally:
+        v.close()
+
+
+@pytest.mark.parametrize("failure,code", [
+    ("keychain", 81), ("libraries", 82), ("missing", 83), ("wrong", 83),
+])
+def test_startup_returns_recovery_code_and_no_raw_keychain_log(monkeypatch, capsys, failure, code):
+    from haven import app, cli
+    from haven.db.keys import KeyStoreError
+    from haven.db.vault import EncryptionUnavailable
+
+    error = {"keychain": KeyStoreError, "libraries": EncryptionUnavailable,
+             "missing": VaultKeyMissing, "wrong": db.WrongKey}[failure]
+
+    def fail(**kwargs):
+        raise error("Private diagnostic sentinel")
+
+    monkeypatch.setattr(app, "create_app", fail)
+    assert cli.serve(0, "token-sentinel", None, "warning") == code
+    captured = capsys.readouterr()
+    assert not captured.out and "Haven" in captured.err
+    assert "sentinel" not in captured.err and "Traceback" not in captured.err

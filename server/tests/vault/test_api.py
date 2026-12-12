@@ -392,3 +392,22 @@ def test_file_text_endpoint(client: TestClient, svc, ada: dict) -> None:
     _err(client.get("/api/files/nope/text"), 404, "not_found")
     v.set_lock(ada["id"], "1234")
     _err(client.get(f"/api/files/{f.id}/text"), 423, "locked")
+
+
+def test_save_lab_questions_without_replacing_the_visit(client: TestClient, ada: dict) -> None:
+    response = client.post("/api/visits", json={
+        "member_id": ada["id"], "title": "Lab review",
+        "questions": [" Which lab? ", "", "Which lab?"],
+    })
+    assert response.status_code == 201
+    visit = response.json()
+    assert visit["questions"] == ["Which lab?"] and visit["visit_date"] is None
+    path = f"/api/visits/{visit['id']}"
+    patch = {"add_questions": ["Which lab?", "What changed? ", "What changed?"]}
+    for _ in range(2):
+        assert client.patch(path, json=patch).json()["questions"] == ["Which lab?", "What changed?"]
+    _err(client.patch(path, json={**patch, "questions": []}), 400, "bad_request")
+    assert client.get(path).json()["questions"] == ["Which lab?", "What changed?"]
+    assert client.put(f"/api/members/{ada['id']}/lock", json={"passcode": "2468"}).is_success
+    _err(client.patch(path, json=patch), 423, "locked")
+    _err(client.post("/api/visits", json={"member_id": ada["id"], "title": "Private"}), 423, "locked")

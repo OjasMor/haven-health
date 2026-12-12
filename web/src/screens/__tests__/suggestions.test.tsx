@@ -148,3 +148,77 @@ describe("a finished download (real server shape)", () => {
     expect(el.querySelectorAll(".sugg-item")).toHaveLength(3);
   });
 });
+
+it("keeps equal results on separate dates independent and labels a partial review", async () => {
+  const review = imps.find((i) => i.id === "i_dup")!;
+  let more = true;
+  const result = (date: string, row: number) => ({
+    id: "lab-" + row, member_id: maya.id, import_id: review.id, source: "text", title: "Ferritin",
+    kind: "lab", occurred_at: date, value_num: 22, unit: "ng/mL", detail: { csv_row: row }, held: true,
+  });
+  const calls = fakeServer([maya], (c) => {
+    if (c.path.startsWith("/api/records?")) {
+      return Response.json(more
+        ? { items: [result("2026-01-04", 4), result("2025-01-04", 3)], next_cursor: "more" }
+        : { items: [result("2024-01-04", 2)], next_cursor: null });
+    }
+    if (c.path === "/api/imports/i_dup/review") {
+      more = false;
+      return Response.json({ ...review, status: "needs_review" });
+    }
+    if (c.path === "/api/imports/i_dup") return Response.json(review);
+    if (c.path.endsWith("/info")) return Response.json({ has_preview: false });
+    return undefined;
+  });
+  const { el } = await mount(<AddRecord route={parseHash("#/add/review/i_dup")} />);
+  const rows = el.querySelectorAll(".review-item");
+  expect(rows).toHaveLength(2);
+  expect(el.textContent).not.toContain("Keep all");
+  await click(button(rows[0]!, "Leave out"));
+  await click(button(el, "Keep this group"));
+  expect(calls.find((c) => c.path === "/api/imports/i_dup/review")!.body)
+    .toMatchObject({ accept: ["lab-3"], reject: ["lab-4"] });
+  expect(el.textContent).toContain("Row 2");
+  expect(el.textContent).not.toContain("Row 3");
+  expect(button(el, "Keep all")).toBeDefined();
+});
+
+describe("private Mac sources", () => {
+  it("sends only the chosen profile to a supported native sheet", async () => {
+    serve("i_kp", false);
+    const postMessage = vi.fn(async () => ({}));
+    vi.stubGlobal("webkit", { messageHandlers: { haven: { postMessage } } });
+    vi.stubGlobal("havenShell", { reportFolder: true, receiveHealth: true });
+    const { el } = await mount(<AddRecord route={parseHash("#/add?member=m_maya")} />);
+    expect(el.textContent).toContain("Private connections for Maya Rivera");
+    await click(button(el, "Check a folder"));
+    expect(postMessage).toHaveBeenCalledWith({ type: "reportFolder", member_id: "m_maya" });
+    await click(button(el, "Receive from iPhone"));
+    expect(postMessage).toHaveBeenCalledWith({ type: "receiveHealth", member_id: "m_maya" });
+  });
+
+  it("does not offer unsupported actions in a browser", async () => {
+    serve("i_kp", false);
+    const { el } = await mount(<AddRecord route={parseHash("#/add")} />);
+    expect(el.textContent).not.toContain("Check a folder");
+    expect(el.textContent).not.toContain("Receive from iPhone");
+  });
+
+  it("requires a deliberate profile choice for multiple people and blocks locked targets", async () => {
+    const other = { ...member("m_b", "Bea"), locked: true, unlocked: false };
+    fakeServer([maya, other], (c) => c.path === "/api/imports" ? Response.json([]) : undefined);
+    const postMessage = vi.fn(async () => ({}));
+    vi.stubGlobal("webkit", { messageHandlers: { haven: { postMessage } } });
+    vi.stubGlobal("havenShell", { reportFolder: true });
+    const { el } = await mount(<AddRecord route={parseHash("#/add")} />);
+    expect(button(el, "Check a folder").disabled).toBe(true);
+    expect(el.textContent).not.toContain("Receive from iPhone");
+    const select = el.querySelector<HTMLSelectElement>("#drop-who")!;
+    select.value = "m_b";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(button(el, "Check a folder").disabled).toBe(true);
+    expect(el.textContent).toContain("Unlock Bea");
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "reportFolder" }));
+  });
+});

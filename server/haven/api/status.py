@@ -20,13 +20,15 @@ from haven.contracts import (
     OnboardingRequest,
     EraseRequest,
     ExportRequest,
+    ProfileSessionRequest,
+    ProfileSessionStatus,
     Settings,
     SettingsPatch,
     Status,
     VaultUsage,
     now_iso,
 )
-from haven.errors import BadRequest
+from haven.errors import BadRequest, MemberLocked
 
 router = APIRouter(prefix="/api", tags=["app"], responses=ERROR_RESPONSES)
 
@@ -46,6 +48,7 @@ def get_status(request: Request) -> Status:
     return Status(
         app=config.APP_NAME,
         version=config.VERSION,
+        sample=request.app.state.sample,
         consent_accepted=_get_meta(request, "consent_accepted_at") is not None,
         onboarding_done=_get_meta(request, "onboarding_done") == "1",
         vault=vault_info,
@@ -89,10 +92,30 @@ def put_settings(body: SettingsPatch, request: Request) -> Settings:
     return vault(request).update_settings(body)
 
 
+@router.get("/profile-session", response_model=ProfileSessionStatus)
+def get_profile_session(request: Request) -> ProfileSessionStatus:
+    """A read-only status check never extends the session."""
+    return vault(request).profile_session()
+
+
+@router.post("/profile-session", response_model=ProfileSessionStatus)
+def profile_session(body: ProfileSessionRequest, request: Request) -> ProfileSessionStatus:
+    """Check the deadline, record interaction, or close all protected profiles."""
+    return vault(request).profile_session(body.action)
+
+
 @router.get("/vault/usage", response_model=VaultUsage)
 def vault_usage(request: Request) -> VaultUsage:
     """What is on disk and the offline proof: Vault.usage() + haven.events.network."""
     return vault(request).usage()
+
+
+def _require_open_profiles(request: Request) -> None:
+    """A whole-vault action also exports or replaces removed family members."""
+    for member in vault(request).list_members(include_archived=True):
+        if member.locked and not member.unlocked:
+            raise MemberLocked("Unlock all profiles in Family, including anyone removed from the list, "
+                               "before backing up, replacing or deleting the whole vault.")
 
 
 def _work_dir(request: Request) -> Path:
@@ -111,6 +134,7 @@ async def export_vault(body: ExportRequest, request: Request):
     from haven.db.backup import backup_filename
 
     v = vault(request)
+    _require_open_profiles(request)
     work = Path(tempfile.mkdtemp(dir=_work_dir(request)))
     dest = work / backup_filename()
     try:
@@ -133,6 +157,7 @@ async def restore_vault(
     """Replace everything with a backup made by /vault/export (multipart ``file`` and
     ``passphrase``). Wrong passphrase: 400 ``wrong_passphrase``."""
     v = vault(request)
+    _require_open_profiles(request)
     fd, tmp_name = tempfile.mkstemp(dir=_work_dir(request), suffix=".backup")
     try:
         with os.fdopen(fd, "wb") as out:
@@ -155,6 +180,7 @@ async def erase_vault(
     The install (app, venv, bin, runtime, tools, cache) is never touched. With
     ``?models=true`` the downloaded models go too (Settings, "Delete everything")."""
     v = vault(request)
+    _require_open_profiles(request)
     with_models = models or include_models
     manager = services(request).models
     if with_models and manager is not None:  # stops their servers and removes the files

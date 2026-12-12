@@ -2,10 +2,29 @@
 // and needs no server fallback. Routes look like #/health/ldl?member=ID.
 
 import { useEffect, useState } from "react";
+import type { ChatAttachment } from "../components/Attach";
 
 export interface Route {
   path: string[]; // ["health", "ldl"]
   query: URLSearchParams;
+  question?: { text: string; send: boolean; labIds: string[]; attachments?: ChatAttachment[] };
+  askSession?: number;
+}
+
+// A hash can survive in history, screenshots and copied links. Keep question
+// text, medicine details and selected results only in the current window.
+let askSession = 0;
+const direct = Symbol("Haven question");
+
+export function askHaven(member: string | null, text: string, labIds: string[] = [], send = true, attachments?: ChatAttachment[]) {
+  const hash = href("/ask", { member });
+  if (window.location.hash !== hash) window.history.pushState(null, "", hash);
+  // Deliver synchronously to the mounted router. With no router (for example
+  // during a lock) there is nothing to carry into a later session.
+  askSession++;
+  window.dispatchEvent(new CustomEvent("hashchange", {
+    detail: { direct, question: { text, send, labIds, attachments } },
+  }));
 }
 
 export function parseHash(hash: string): Route {
@@ -35,7 +54,11 @@ export function navigate(path: string, query?: { [k: string]: string | null | un
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseHash(window.location.hash));
   useEffect(() => {
-    const on = () => setRoute(parseHash(window.location.hash));
+    const on = (event: Event) => {
+      const hash = window.location.hash;
+      const question = event instanceof CustomEvent && event.detail?.direct === direct ? event.detail.question : undefined;
+      setRoute({ ...parseHash(hash), question, askSession });
+    };
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);

@@ -3,11 +3,10 @@
 // person's records (POST /api/imports) so the answer can use it, and shows as a chip:
 // "Added lab_report.pdf to Elena's records".
 
-import { useCallback, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { api } from "../api/client";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useLocalPhoto } from "../lib/localPhoto";
 import type { Import, Member } from "../api/types";
 import { firstName, possessive } from "../lib/format";
-import { errorWords, toApiError } from "../lib/hooks";
 import { Icon } from "./Icon";
 import { IconButton } from "./ui";
 
@@ -15,7 +14,8 @@ export interface ChatAttachment {
   key: string;
   kind: "image" | "record";
   name: string;
-  url: string | null; // local preview for photos
+  url: string | null; // a photo already in the vault
+  draft?: File; // only while waiting to send
   file_id: string | null; // photos, once uploaded
   import_id: string | null; // other files, once handed to the importer
   state: "working" | "ready" | "failed";
@@ -39,7 +39,6 @@ export function whoseRecords(m: Member | undefined | null): string {
   return m.relation?.toLowerCase() === "me" ? "your" : possessive(firstName(m.name));
 }
 
-/** What a chip says. */
 /** A record chip's state from its import, as the server sees it (QA: chips said "Added"
  *  while Haven was still reading, or before anyone had checked what it read). */
 export function chipFromImport(imp: Import): Partial<ChatAttachment> {
@@ -56,6 +55,7 @@ export function chipFromImport(imp: Import): Partial<ChatAttachment> {
 }
 
 export function attachmentWords(a: ChatAttachment): string {
+  if (a.draft && a.kind === "record" && a.state === "ready") return `${a.name} · Adds to ${a.member} records on send`;
   if (a.kind === "image") return a.state === "failed" ? `${a.name} could not be attached` : a.state === "working" ? `Attaching ${a.name}…` : a.name;
   if (a.state === "failed") return a.reason ? `${a.name} was not added. ${a.reason}` : `${a.name} could not be added`;
   if (a.state === "working") return `Adding ${a.name}…`;
@@ -68,55 +68,31 @@ export function attachmentWords(a: ChatAttachment): string {
 let seq = 0;
 
 export function useChatAttachments(member: Member | undefined | null) {
-  const [items, setItems] = useState<ChatAttachment[]>([]);
-  const memberRef = useRef(member);
-  memberRef.current = member;
-
-  const update = (key: string, patch: Partial<ChatAttachment>) =>
-    setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
-
-  const add = useCallback(async (files: File[]) => {
-    for (const f of files) {
-      const m = memberRef.current;
+  const owner = member?.id ?? null;
+  const forWhom = whoseRecords(member);
+  const [pending, setPending] = useState<{ owner: string | null; items: ChatAttachment[] }>({ owner, items: [] });
+  const items = pending.owner === owner ? pending.items : [];
+  useEffect(() => {
+    setPending((prev) => prev.owner === owner ? prev : { owner, items: [] });
+  }, [owner]);
+  const setItems = useCallback((items: ChatAttachment[]) => setPending({ owner, items }), [owner]);
+  const add = useCallback((files: File[]) => {
+    const added = files.map((f): ChatAttachment => {
       const image = isImage(f);
-      const a: ChatAttachment = {
+      return {
         key: `a${++seq}`,
         kind: image ? "image" : "record",
         name: f.name || (image ? "Photo" : "File"),
-        url: image ? URL.createObjectURL(f) : null,
-        file_id: null,
-        import_id: null,
-        state: "working",
-        member: whoseRecords(m),
+        url: null, draft: f, file_id: null, import_id: null,
+        state: "ready", member: forWhom,
       };
-      setItems((xs) => [...xs, a]);
-      try {
-        if (image) {
-          const r = await api.upload(f);
-          update(a.key, { file_id: r.file_id, state: "ready" });
-        } else {
-          const [imp] = await api.importFiles([f], m?.id ?? null);
-          update(a.key, { import_id: imp?.id ?? null, state: "ready", reading: true });
-          window.dispatchEvent(new Event("haven:imports-added"));
-          // Say "Added" only once the importer has actually added it (QA: an empty PDF or
-          // a program file showed as added).
-          let cur = imp;
-          const started = Date.now();
-          while (cur && (cur.status === "queued" || cur.status === "reading") && !cur.needs && Date.now() - started < 120_000) {
-            await new Promise((r) => setTimeout(r, 800));
-            cur = await api.import(cur.id).catch(() => cur);
-          }
-          if (!cur) update(a.key, { state: "failed", reading: false, reason: null });
-          else update(a.key, chipFromImport(cur));
-        }
-      } catch (e) {
-        update(a.key, { state: "failed", reason: errorWords(toApiError(e)) });
-      }
-    }
+    });
+    setPending((prev) => ({ owner, items: [...(prev.owner === owner ? prev.items : []), ...added] }));
+  }, [owner, forWhom]);
+  const remove = useCallback((key: string) => {
+    setPending((prev) => ({ ...prev, items: prev.items.filter((x) => x.key !== key) }));
   }, []);
-
-  const remove = useCallback((key: string) => setItems((xs) => xs.filter((x) => x.key !== key)), []);
-  const clear = useCallback(() => setItems([]), []);
+  const clear = useCallback(() => setItems([]), [setItems]);
   return { items, setItems, add, remove, clear, busy: items.some((x) => x.state === "working") };
 }
 
@@ -159,13 +135,19 @@ export function AttachButton({ onFiles, disabled }: { onFiles: (files: File[]) =
   );
 }
 
+export function AttachmentImage({ item, alt }: { item: ChatAttachment; alt: string }) {
+  const preview = useLocalPhoto(item.draft);
+  const src = item.url ?? preview;
+  return src ? <img src={src} alt={alt} /> : null;
+}
+
 export function AttachmentChips({ items, onRemove }: { items: ChatAttachment[]; onRemove?: (key: string) => void }) {
   if (!items.length) return null;
   return (
     <ul className="attach-chips">
       {items.map((a) => (
         <li key={a.key} className={`attach-chip is-${a.state} is-${a.kind}${a.reading ? " is-reading" : ""}${(a.reason || a.unchecked) && a.state === "ready" ? " is-needs" : ""}`}>
-          {a.url ? <img src={a.url} alt="" /> : <Icon name={a.state === "failed" ? "info" : a.state === "ready" && !a.reading && !a.reason && !a.unchecked ? "checkCircle" : "document"} size={16} />}
+          {a.kind === "image" && (a.url || a.draft) ? <AttachmentImage item={a} alt="" /> : <Icon name={a.state === "failed" ? "info" : a.state === "ready" && !a.reading && !a.reason && !a.unchecked ? "checkCircle" : "document"} size={16} />}
           {a.unchecked && a.import_id ? (
             <a href={`#/add/review/${a.import_id}`} title={attachmentWords(a)}>
               {attachmentWords(a)}
@@ -178,19 +160,4 @@ export function AttachmentChips({ items, onRemove }: { items: ChatAttachment[]; 
       ))}
     </ul>
   );
-}
-
-// ---------------------------------------------------------------- Today → Ask
-
-let handoff: ChatAttachment[] = [];
-
-/** Today hands its attachments to the Ask conversation it opens. */
-export function setHandoff(items: ChatAttachment[]): void {
-  handoff = items;
-}
-
-export function takeHandoff(): ChatAttachment[] {
-  const h = handoff;
-  handoff = [];
-  return h;
 }

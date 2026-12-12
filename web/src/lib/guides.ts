@@ -40,6 +40,41 @@ export const GUIDES: Guide[] = [
     ],
   },
   {
+    id: "lab-csv",
+    title: "Lab spreadsheet",
+    short: "Blood tests and other results in CSV or TSV",
+    icon: "health",
+    gets: "A table with one result per row. You can check each row before it goes into Health.",
+    steps: [
+      "Keep one person per file. Start with the column names below and add one test per row.",
+      "Use YYYY-MM-DD for dates. Keep units, flags and limits exactly as printed. A result such as <5 stays as written.",
+      "Export as a UTF-8 CSV or tab-separated TSV, with up to 1,000 results and 4 MB per file.",
+      "Choose the person in Haven, drop the file here, then compare the rows with the report before saving.",
+    ],
+    pitfall: "Use a single header row. Check for missing columns or an ambiguous date on the row Haven identifies.",
+    notes: [
+      "Test and Result are required. The other columns are optional. You can also include Patient, Date of Birth and LOINC.",
+      "For a range with two limits you can use separate Low and High columns instead of Range. Use a decimal point for numbers.",
+    ],
+  },
+  {
+    id: "lab-hl7",
+    title: "HL7 lab report",
+    short: "Final results exported by a clinic or lab",
+    icon: "document",
+    gets: "Individual final results from an HL7 v2 ORU^R01 file. Only results you review enter your chart.",
+    steps: [
+      "If your lab offers an HL7 v2 export, save the latest final report as a file. Use one message for one person.",
+      "Choose the person in Haven and drop the .hl7 file here.",
+      "Check the test names, dates, units, limits and flags against the original. Read any notes in the original report.",
+    ],
+    pitfall: "If a result has been corrected, check with the lab and review any earlier copy already in Haven. A new file won’t replace it.",
+    notes: [
+      "Haven reads standard separators and UTF-8 or ASCII text. Each message can contain up to 1,000 results and 4 MB.",
+      "For reports with narrative sections, multiple people or preliminary results, ask the lab for a final PDF or spreadsheet.",
+    ],
+  },
+  {
     id: "mychart",
     title: "MyChart",
     short: "Most large hospitals and health systems (Epic)",

@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from haven.brain.context import LabFact, norm_number
+from haven.brain.context import LabFact, long_date, month_year, norm_number
 
 UNITS = (
     r"mg/dl|mg/l|g/dl|g/l|mmol/l|umol/l|µmol/l|nmol/l|pmol/l|ng/ml|ng/dl|pg/ml|ug/dl|µg/dl|"
@@ -55,12 +55,13 @@ def number_mismatches(answer: str, allowed: set[str], facts: list[LabFact] = (),
         low = sent.lower()
         candidates = {m.group(1) for m in _VALUE_WITH_UNIT.finditer(sent)}
         pair_cutoffs: set[str] = set()
-        for a, b in _paired_temps(sent):  # "102 °F (38.9 °C)": the second is the first, converted
+        for a, b, end in _paired_temps(sent):  # "102 °F (38.9 °C)": the second is the first, converted
             candidates.discard(b)
             # One temperature in two units: a cut-off if either half reads as one
             # ("100.4°F / 38°C or higher").
-            if _is_cutoff(a, sent) or _is_cutoff(b, sent):
-                pair_cutoffs.add(a)
+            if (_is_cutoff(a, sent) or _is_cutoff(b, sent)
+                    or re.match(r"\s*\)\s+or (?:higher|lower|more|less|above|below)\b", sent[end:], re.I)):
+                pair_cutoffs.update((a, b))
         for name in names:
             for m in re.finditer(re.escape(name), low):
                 # A number starting within 40 characters of the name, read whole: a window
@@ -107,6 +108,8 @@ def conversions(allowed: set[str], facts: list[LabFact] = ()) -> set[str]:
         if d is None:
             continue
         for value in [f.value] + [v for _, v in f.points]:
+            if value is None or not f.unit:
+                continue
             for unit in [d.unit, *d.units]:
                 try:
                     add(labs.convert(value, f.unit or d.unit, unit, d.key))
@@ -120,8 +123,8 @@ def conversions(allowed: set[str], facts: list[LabFact] = ()) -> set[str]:
 _PAIR = re.compile(r"(\d{2,3}(?:\.\d)?)\s*°?\s*([CF])\b\s*(?:\(|/|\bor\b)\s*(\d{2,3}(?:\.\d)?)\s*°?\s*([CF])\b")
 
 
-def _paired_temps(sentence: str) -> list[tuple[str, str]]:
-    """("102", "38.9") for "102 °F (38.9 °C)", "100.4°F / 38°C" or "38°C or 100.4°F" when the
+def _paired_temps(sentence: str) -> list[tuple[str, str, int]]:
+    """Return the two printed numbers and end offset for "102 °F (38.9 °C)" when the
     second is a faithful conversion of the first."""
     out = []
     for m in _PAIR.finditer(sentence):
@@ -130,7 +133,7 @@ def _paired_temps(sentence: str) -> list[tuple[str, str]]:
             continue
         conv = (a - 32) * 5 / 9 if ua == "F" else a * 9 / 5 + 32
         if abs(conv - b) <= 0.15:
-            out.append((norm_number(m.group(1)), norm_number(m.group(3))))
+            out.append((m.group(1), m.group(3), m.end()))
     return out
 
 
@@ -170,12 +173,18 @@ def _is_harmless(num: str, sentence: str) -> bool:
 # ---------------------------------------------------------------- direction
 
 
+_LOW_PHRASE = re.compile(
+    r"\b(?:is|was|remains|considered)\s+(?:(?:slightly|very|too|still|critically)\s+)?"
+    r"(?:low\b(?![- ](?:risk|density))|(?:below|under) (?:the )?(?:normal|usual|reference) range)", re.I)
+_HIGH_PHRASE = re.compile(
+    r"\b(?:is|was|remains|considered)\s+(?:(?:slightly|very|too|still|critically)\s+)?"
+    r"(?:high\b(?![- ](?:risk|density))|(?:above|over) (?:the )?(?:normal|usual|reference) range)", re.I)
 _SAYS_FINE = re.compile(
-    r"\b(?:(?<!than )(?<!above )(?<!higher than )normal(?! range for)|in (?:the )?(?:normal |healthy |usual |reference )range|"
+    r"\b(?:(?<!than )(?<!than the )(?<!above )(?<!above the )(?<!over the )normal(?! range for| (?:variations?|variability|fluctuations?)\b)|in (?:the )?(?:normal |healthy |usual |reference )range|"
     r"in range(?! for)|within (?:the )?(?:normal |healthy |usual |reference |target )?range(?! for)|below (?:the )?(?:limit|threshold|"
     r"target|goal|cut-?off|upper limit)|under (?:the )?(?:limit|threshold|target|goal|"
     r"cut-?off)|below \d|under \d|healthy level|good level|nothing to worry)\b", re.I)
-_SAYS_HIGH = re.compile(r"\b(?:(?<!than )(?<!below )(?<!lower than )normal(?! range for)|in (?:the )?(?:normal |usual )range|in range(?! for)|within (?:the )?"
+_SAYS_HIGH = re.compile(r"\b(?:(?<!than )(?<!than the )(?<!below )(?<!below the )(?<!under the )normal(?! range for| (?:variations?|variability|fluctuations?)\b)|in (?:the )?(?:normal |usual )range|in range(?! for)|within (?:the )?"
                         r"(?:normal |usual )?range(?! for)|above (?:the )?(?:limit|threshold|lower limit)|"
                         r"over \d|above \d)\b", re.I)
 
@@ -192,7 +201,8 @@ def _clause_after(text: str) -> str:
     out = parts[0]
     i = 1
     while i + 1 < len(parts) and parts[i] == "," and re.match(
-            r"\s*(?:which|that|this|it|so|making it|putting it|meaning)\b", parts[i + 1]):
+            r"\s*(?:which|that|this|it|so|making it|putting it|meaning|"
+            r"(?:within|in) (?:the )?(?:usual |reference |normal )?range)\b", parts[i + 1], re.I):
         out += parts[i] + parts[i + 1]
         i += 2
     return out[:90]
@@ -206,27 +216,31 @@ def direction_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
         if sent.rstrip(" *_)\"'").endswith("?"):
             continue
         for f in facts:
-            if f.flag not in ("high", "critical_high", "low", "critical_low"):
+            if f.value is None or f.flag not in ("high", "critical_high", "low", "critical_low"):
                 continue
             value = norm_number(str(f.value))
             for m in re.finditer(rf"(?<![\d.]){re.escape(value)}(?![\d])", sent):
                 after = _clause_after(sent[m.end(): m.end() + 140])
-                pattern = _SAYS_FINE if f.flag in ("high", "critical_high") else _SAYS_HIGH
+                high = f.flag in ("high", "critical_high")
+                pattern = _SAYS_FINE if high else _SAYS_HIGH
                 # "within the range (45 to 59) for her stage 3a" places the value in a stage
                 # band; it does not call a low result normal.
                 if re.search(r"\b(?:stage|category|band|grade|class|g[1-5]a?b?)\b", after, re.I) and \
                         not re.search(r"\bnormal\b", after, re.I):
                     continue
-                if pattern.search(after) and not re.search(r"\b(?:not|isn't|no longer|above|over)\b",
-                                                           after if f.flag.endswith("high") else ""):
-                    out.append(Mismatch(value, sent[:200]))
+                opposite = _LOW_PHRASE if high else _HIGH_PHRASE
+                if opposite.search(after) or (pattern.search(after) and not re.search(
+                        r"\b(?:not|isn't|no longer|above|over)\b", after if high else "")):
+                    issue = Mismatch(value, sent[:200])
+                    if issue not in out:
+                        out.append(issue)
     return out
 
 
 # ---------------------------------------------------------------- trend shape
 
 _SAYS_RISING = re.compile(r"\b(?:steady|steadily|consistent(?:ly)?|continu(?:ous|ously|ing)|gradual(?:ly)?)\s+"
-                          r"(?:\w+\s+)?(?:increas\w*|ris\w*|climb\w*|going up|upward)", re.I)
+                          r"(?:\w+\s+)?(?:increas\w*|ris(?:e[sn]?|ing)\b|climb\w*|going up|upward)", re.I)
 _SAYS_FALLING = re.compile(r"\b(?:steady|steadily|consistent(?:ly)?|continu(?:ous|ously|ing)|gradual(?:ly)?)\s+"
                            r"(?:\w+\s+)?(?:decreas\w*|declin\w*|fall\w*|dropp\w*|going down|downward)", re.I)
 
@@ -246,13 +260,22 @@ def shape_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
 
     out: list[Mismatch] = []
     text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]", "", answer)
-    for sent in _sentences(text):
+    # A new subject in a subordinate clause can describe a different test
+    # ("blood pressure conditions, as her kidney function has been declining").
+    clauses = re.compile(r";|,\s+(?:as|while|because|whereas|although)\s+(?!it\b|this\b)", re.I)
+    for sent in (clause for s in _sentences(text) for clause in clauses.split(s)):
         low = sent.lower()
         for f in facts:
             if len(f.points) < 3:
                 continue
             names = {f.name.lower(), f.key.replace("_", " ").lower()}
-            if not any(n and n in low for n in names):
+            if f.key == "hba1c":
+                names.add("a1c")
+            # "hemoglobin A1c" is not a result for "hemoglobin". Match terms
+            # as complete words ("iron" in "environment" isn't a test either).
+            if not any(n and re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)" +
+                                       (r"(?![\s-]+a1c\b)" if n == "hemoglobin" else ""), low)
+                       for n in names):
                 continue
             shape = trend_shape([v for _, v in f.points])
             if ((_SAYS_RISING.search(sent) and shape != "rising")
@@ -297,3 +320,172 @@ def diagnosis_phrases(answer: str, known_terms: set[str] | frozenset[str] = froz
         if _DIAGNOSIS.search(sent) and not _HEDGE.search(sent):
             out.append(sent[:200])
     return out
+
+
+# Only a direct claim about a person's result is compared. General educational
+# cutoffs, changes, goals and hypothetical questions are different statements.
+_PERSONAL = re.compile(
+    r"\b(?:your|his|her|their|my|the patient['’]s|[\w-]+['’]s|the latest|the current|the most recent)\s+"
+    r"(?:(?:latest|current|most recent|last|previous|earlier|new|recorded|reported|blood|serum)\s+){0,3}$", re.I)
+_MEASURED = re.compile(
+    r"(?:\s+(?:test|reading|result|value|measurement|level)){0,2}"
+    r"(?:\s+(?:is|was|of|at|measures?|measured|came (?:back|in) at|reads?)\s+|\s*[:=(]\s*)"
+    r"(?:(?:around|about|approximately|now|at|exactly)\s+){0,2}"
+    rf"(?P<value>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d/-]|[.,]\d)"
+    rf"\s*(?P<unit>{UNITS})?(?![a-z])", re.I)
+_LATEST = re.compile(r"\b(?:latest|current|most recent|last|now|new)\b", re.I)
+_HYPOTHETICAL = re.compile(r"\b(?:if|suppose|assuming|imagine|unless|when)\b", re.I)
+
+
+_PRESSURE = re.compile(
+    r"\b(?:(?P<part>top number|bottom number|systolic|diastolic)(?: (?:blood )?(?:pressure|bp))?|"
+    r"blood pressure|bp)(?: reading| measurement| result)?"
+    r"(?:\s+(?:is|was|of|at|measured|reads?)\s+|\s*[:=(]\s*)"
+    r"(?:(?:now|at|about|around|approximately)\s+){0,2}"
+    r"(?P<first>\d{2,3}(?:\.\d+)?)(?:\s*(?:/|over)\s*(?P<second>\d{2,3}(?:\.\d+)?))?(?!\d)"
+    rf"\s*(?P<unit>mm\s*hg|{UNITS})?\b", re.I)
+_WHEN = re.compile(
+    r"^\s*(?:on|in|from)\s+(\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|"
+    r"August|September|October|November|December)\s+(?:\d{1,2},?\s+)?\d{4})\b", re.I)
+
+
+def _same_date(iso: str, stated: re.Match[str] | None) -> bool:
+    if not stated:
+        return True
+    text = " ".join(stated[1].lower().replace(",", "").split())
+    return text in (iso, long_date(iso).lower().replace(",", ""), month_year(iso).lower())
+
+
+class ReadingCheck:
+    """Match an explicit result to its own test and unit before displaying it.
+
+    The ordinary number check cannot tell if a number came from a different
+    test, a date, a reference interval or an earlier result. Check only
+    direct claims with known test names. Never infer values from inequalities.
+    """
+
+    def __init__(self, facts: list[LabFact], people: tuple[str, ...] = ()):
+        from haven.knowledge import labs
+
+        # A named claim in a family answer must match that person's own
+        # chart. Do not assign pronouns on the basis of sex or a name.
+        self.owners: dict[str, set[str]] = {}
+        for person in {*people, *(f.member_name for f in facts)}:
+            for token in person.casefold().split():
+                self.owners.setdefault(token, set()).add(person)
+        self.by_name: dict[str, list[LabFact]] = {}
+        self.pressures = [f for f in facts if f.value2 is not None]
+        for fact in facts:
+            if fact.value2 is not None:  # paired pressures have their own syntax
+                continue
+            entry = labs.get(fact.key)
+            names = {fact.key.replace("_", " "), fact.name}
+            if entry:
+                names.update(entry.synonyms)
+            for name in {n.casefold() for n in names if 2 <= len(n) <= 100}:
+                self.by_name.setdefault(name, []).append(fact)
+        labels = sorted(self.by_name, key=lambda s: (-len(s), s))
+        self.pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, labels)) + r")(?!\w)", re.I) if labels else None
+
+    def _pressure_mismatch(self, sentence: str) -> Mismatch | None:
+        for match in _PRESSURE.finditer(sentence):
+            prefix = sentence[max(0, match.start() - 72):match.start()]
+            subject = _PERSONAL.search(prefix)
+            if not subject or _HYPOTHETICAL.search(prefix):
+                continue
+            part = (match["part"] or "").lower()
+            if not part and not match["second"]:
+                continue  # e.g. "your blood pressure was 5 points higher"
+            facts = self.pressures
+            who = re.match(r"([\w-]+)['’]s\b", subject.group(), re.I)
+            if who and (owners := self.owners.get(who[1].casefold())):
+                facts = [f for f in facts if f.member_name in owners]
+            latest = bool(_LATEST.search(subject.group() + match.group()))
+            when = _WHEN.match(sentence[match.end():])
+            pair = match["first"] + ("/" + match["second"] if match["second"] else "")
+            if match["unit"] and "".join(match["unit"].lower().split()) != "mmhg":
+                return Mismatch(pair, sentence[:200])
+            supported = False
+            for fact in facts:
+                points = [(fact.date, fact.value, fact.value2)]
+                if not latest:
+                    points.extend(fact.pressure_points)
+                for day, top, bottom in points:
+                    if not _same_date(day, when):
+                        continue
+                    if part:
+                        value = bottom if part in ("bottom number", "diastolic") else top
+                        if not match["second"] and value == float(match["first"]):
+                            supported = True
+                    elif top == float(match["first"]) and bottom == float(match["second"]):
+                        if (day, top, bottom) != (fact.date, fact.value, fact.value2) or not direction_mismatches(
+                                sentence, [fact]):
+                            supported = True
+                    if supported:
+                        break
+                if supported:
+                    break
+            if not supported:
+                return Mismatch(pair, sentence[:200])
+        return None
+
+    def mismatch(self, text: str) -> Mismatch | None:
+        if (self.pattern is None and not self.pressures) or not re.search(r"\d", text):
+            return None
+        text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]|[*_\x60]", "", text)
+        for sentence in _sentences(text):
+            if self.pressures and (issue := self._pressure_mismatch(sentence)):
+                return issue
+            if self.pattern is None:
+                continue
+            for name in self.pattern.finditer(sentence):
+                prefix = sentence[max(0, name.start() - 72):name.start()]
+                subject = _PERSONAL.search(prefix)
+                match = _MEASURED.match(sentence, name.end())
+                if not subject or not match or _HYPOTHETICAL.search(prefix):
+                    continue
+                tail = sentence[match.end():]
+                if re.match(r"\s*(?:to\s+\d|or (?:higher|lower|more|less)|years?|days?|weeks?|months?)\b", tail, re.I):
+                    continue
+                facts = self.by_name.get(name.group().casefold(), [])
+                who = re.match(r"([\w-]+)['’]s\b", subject.group(), re.I)
+                if who and (owners := self.owners.get(who[1].casefold())):
+                    facts = [f for f in facts if f.member_name in owners]
+                value, unit = match.group("value"), match.group("unit") or ""
+                latest = bool(_LATEST.search(subject.group() + match.group()))
+                if latest and facts and all(f.date for f in facts):
+                    newest: dict[str, str] = {}
+                    for f in facts:
+                        newest[f.member_name] = max(f.date, newest.get(f.member_name, ""))
+                    facts = [f for f in facts if f.date == newest[f.member_name]]
+                date = _WHEN.match(tail)
+                supported = [f for f in facts if self._matches(f, value, unit, latest, date)]
+                if not supported:
+                    return Mismatch(value, sentence[:200])
+                # Compare directions only against this test, not another result
+                # with the same numeric value and an unrelated flag.
+                if all(direction_mismatches(sentence[name.start():], [f]) for f in supported):
+                    return Mismatch(value, sentence[:200])
+        return None
+
+    @staticmethod
+    def _matches(fact: LabFact, raw: str, unit: str, latest: bool, date: re.Match[str] | None = None) -> bool:
+        from haven.knowledge import labs
+
+        values = [fact.value] if fact.value is not None and _same_date(fact.date, date) else []
+        if not latest:
+            values.extend(v for day, v in fact.points if _same_date(day, date))
+        actual = float(raw.replace(",", ""))
+        for value in values:
+            if not unit or labs.normalise_unit(unit) == labs.normalise_unit(fact.unit):
+                if actual == value:
+                    return True
+            elif fact.unit:
+                # E.g. a displayed glucose of 5.6 mmol/L for 101 mg/dL.
+                try:
+                    converted = labs.convert(value, fact.unit, unit, fact.key)
+                except (ValueError, KeyError):
+                    continue
+                if round(converted, len(raw.partition(".")[2])) == actual:
+                    return True
+        return False

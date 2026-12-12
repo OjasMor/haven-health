@@ -228,7 +228,7 @@ def _restore(vault: SqliteVault, zf: zipfile.ZipFile) -> dict[str, int]:
             for p in staged:
                 p.unlink(missing_ok=True)
             raise
-        vault._unlocked.clear()
+        vault._profiles.clear()
         vault._reset_nonces.clear()
         vault._who_cache.clear()
     # 3. remove originals nothing refers to any more.

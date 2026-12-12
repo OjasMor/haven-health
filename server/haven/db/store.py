@@ -49,11 +49,13 @@ from haven.contracts import (
     ImportMoveResult,
     ImportStatus,
     LockStatus,
+    ProfileSessionStatus,
     ResetNonce,
     VaultUsage,
     ImportUpdate,
     LabPoint,
     LabSeries,
+    result_revision,
     Member,
     MemberCreate,
     MemberPatch,
@@ -80,6 +82,7 @@ from haven.contracts import (
     now_iso,
 )
 from haven.db import labcatalog
+from haven.db.profile_session import ProfileSession
 from haven.errors import BadRequest, Conflict, Forbidden, MemberLocked, NotFound
 
 log = logging.getLogger(__name__)
@@ -264,7 +267,7 @@ def sniff_kind(name: str | None, mime: str | None, head: bytes) -> FileKind:
         return "ccda"
     if stripped.startswith("<") and "HealthData" in sample:
         return "apple_health"
-    if lower.endswith((".txt", ".md", ".markdown", ".csv")) or (mime or "").startswith("text/"):
+    if lower.endswith((".txt", ".md", ".markdown", ".csv", ".tsv", ".hl7", ".hl7v2", ".oru", ".er7")) or (mime or "").startswith("text/"):
         return "text"
     if head and b"\x00" not in head[:1024]:
         try:
@@ -301,7 +304,7 @@ class SqliteVault:
         self._conns: list[Any] = []
         self._gen = 0
         self._closed = False
-        self._unlocked: set[str] = set()  # members unlocked this launch (lead L5)
+        self._profiles = ProfileSession()
         self._staged_imports: dict[str, list[str]] = {}  # conversation id -> import ids
         self._who_cache: dict[str, tuple[str | None, float | None]] = {}
         self._staged_lock = threading.Lock()
@@ -436,6 +439,9 @@ class SqliteVault:
             data["units"] = v
         if v := rows.get("doctor_model"):
             data["doctor_model"] = v
+        if v := rows.get("profile_lock_minutes"):
+            with contextlib.suppress(ValueError):
+                data["profile_lock_minutes"] = max(1, min(30, int(v)))
         if v := rows.get("keep_loaded_minutes"):
             with contextlib.suppress(ValueError):
                 data["keep_loaded_minutes"] = max(0, min(24 * 60, int(v)))
@@ -471,7 +477,10 @@ class SqliteVault:
         with self._tx() as conn:
             for k, v in values.items():
                 db.set_meta(conn, k, v)
-        return self.get_settings()
+        result = self.get_settings()
+        if "profile_lock_minutes" in changes:
+            self._profiles.update_timeout(result.profile_lock_minutes)
+        return result
 
     def filevault_on(self) -> bool | None:
         """FileVault status from ``fdesetup status`` (cached for a minute); None = unknown."""
@@ -495,7 +504,8 @@ class SqliteVault:
         return result
 
     def info(self) -> VaultInfo:
-        return VaultInfo(encrypted=self.encrypted, filevault=self.filevault_on(), path=str(self.home))
+        return VaultInfo(encrypted=self.encrypted, filevault=self.filevault_on(), path=str(self.home),
+                         key_store=self._key_store.kind if self._key_store else None)
 
     # ------------------------------------------------------------ members
 
@@ -503,7 +513,7 @@ class SqliteVault:
         locked = self._one("SELECT 1 FROM member_locks WHERE member_id = ?", (row["id"],)) is not None
         return Member(
             **{c: row[c] for c in MEMBER_COLS},
-            locked=locked, unlocked=locked and row["id"] in self._unlocked,
+            locked=locked, unlocked=locked and self._profiles.contains(row["id"]),
         )
 
     def list_members(self, *, include_archived: bool = False) -> list[Member]:
@@ -568,12 +578,18 @@ class SqliteVault:
         self._check_member_fields(changes)
         with self._tx() as conn:
             self._require_member(conn, member_id)
+            previous = None
+            if "photo_file_id" in changes:
+                previous = conn.execute("SELECT photo_file_id FROM members WHERE id = ?", (member_id,)).fetchone()[0]
             if changes:
                 changes["updated_at"] = now_iso()
                 sets = ", ".join(f"{k} = ?" for k in changes)
                 conn.execute(
                     f"UPDATE members SET {sets} WHERE id = ?", [*changes.values(), member_id]
                 )
+            gone = self._drop_orphan_files(conn, [previous] if previous else [], keep_imports=True)
+        for fid, sha in gone:
+            self._remove_file_blobs(fid, sha)
         self._who_cache.pop(member_id, None)
         return self.get_member(member_id)
 
@@ -608,18 +624,28 @@ class SqliteVault:
             ).fetchone()["photo_file_id"]
             if photo:
                 file_ids.add(photo)
-            for r in conn.execute(
-                "SELECT m.attachments_json FROM messages m JOIN conversations c "
-                "ON c.id = m.conversation_id WHERE c.member_id = ?", (member_id,),
-            ):
-                file_ids.update(_loads(r["attachments_json"], []))
+            # The title and surrounding turns can quote the person too. Remove
+            # the entire affected discussion. Legacy whole-family conversations
+            # did not record who was included, so treat them as shared.
+            chats = conn.execute(
+                "SELECT id FROM conversations WHERE member_id = ? "
+                "UNION SELECT m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id "
+                "WHERE (m.scope_json IS NULL AND c.member_id IS NULL) "
+                "OR EXISTS (SELECT 1 FROM json_each(m.scope_json) WHERE value = ?) "
+                "OR EXISTS (SELECT 1 FROM json_each(m.sources_json) s "
+                "JOIN records r ON r.id = json_extract(s.value, '$.record_id') WHERE r.member_id = ?)",
+                (member_id, member_id, member_id),
+            ).fetchall()
+            for (cid,) in chats:
+                for r in conn.execute("SELECT attachments_json FROM messages WHERE conversation_id = ?", (cid,)):
+                    file_ids.update(_loads(r["attachments_json"], []))
+                conn.execute("DELETE FROM conversations WHERE id = ?", (cid,))
             conn.execute(
                 "DELETE FROM records_fts WHERE rowid IN (SELECT rowid FROM records WHERE member_id = ?)",
                 (member_id,),
             )
             conn.execute("DELETE FROM records WHERE member_id = ?", (member_id,))
             conn.execute("DELETE FROM visits WHERE member_id = ?", (member_id,))
-            conn.execute("DELETE FROM conversations WHERE member_id = ?", (member_id,))
             for r in conn.execute("SELECT id, file_id FROM imports WHERE member_id = ?", (member_id,)).fetchall():
                 if r["file_id"]:
                     file_ids.add(r["file_id"])
@@ -636,7 +662,7 @@ class SqliteVault:
                 if row is not None and not self._file_in_use(conn, fid):
                     orphans.append((fid, row["sha256"]))
                     conn.execute("DELETE FROM files WHERE id = ?", (fid,))
-        self._unlocked.discard(member_id)
+        self._profiles.close(member_id)
         self._who_cache.pop(member_id, None)
         for fid, sha in orphans:
             self._remove_file_blobs(fid, sha)
@@ -680,7 +706,7 @@ class SqliteVault:
 
     # ------------------------------------------------------------ profile passcode (lead L5)
     # A soft lock that keeps casual eyes out, not separate encryption. The secret is an
-    # scrypt hash in member_locks; "unlocked" lasts for this launch only (in memory).
+    # scrypt hash in member_locks. Access expires on inactivity and at shutdown.
 
     _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
     _MAX_TRIES = 5
@@ -712,13 +738,19 @@ class SqliteVault:
             tries[member_id] = (count + 1, time.monotonic())
         return ok
 
+    def profile_session(self, action: str = "check") -> ProfileSessionStatus:
+        if action == "lock":
+            self._profiles.clear()
+            self._reset_nonces.clear()
+        return self._profiles.status(activity=action == "activity")
+
     def lock_status(self, member_id: str) -> LockStatus:
         m = self.get_member(member_id)
         return LockStatus(member_id=member_id, locked=m.locked, unlocked=m.unlocked)
 
     def is_locked(self, member_id: str) -> bool:
-        """True while the member has a passcode and was not unlocked in this launch."""
-        if member_id in self._unlocked:
+        """True while a passcode-protected profile is closed."""
+        if self._profiles.contains(member_id):
             return False
         return self._one("SELECT 1 FROM member_locks WHERE member_id = ?", (member_id,)) is not None
 
@@ -743,22 +775,24 @@ class SqliteVault:
                 "ON CONFLICT(member_id) DO UPDATE SET salt = excluded.salt, hash = excluded.hash",
                 (member_id, salt.hex(), self._hash_passcode(passcode, salt).hex(), now_iso()),
             )
-        self._unlocked.discard(member_id)
+        self._profiles.close(member_id)
         return self.lock_status(member_id)
 
     def unlock(self, member_id: str, passcode: str) -> LockStatus:
+        generation = self._profiles.status().generation
         conn = self._conn()
         self.get_member(member_id)
         if conn.execute("SELECT 1 FROM member_locks WHERE member_id = ?", (member_id,)).fetchone() is None:
             return self.lock_status(member_id)
         if not self._verify_passcode(conn, member_id, passcode):
             raise Forbidden("That passcode did not match.", code="wrong_passcode")
-        self._unlocked.add(member_id)
+        if not self._profiles.open(member_id, self.get_settings().profile_lock_minutes, generation):
+            raise MemberLocked("Profiles locked while you were signing in. Enter the passcode to try again.")
         return self.lock_status(member_id)
 
     def lock_again(self, member_id: str) -> LockStatus:
         """Close an unlocked profile again (until the next unlock)."""
-        self._unlocked.discard(member_id)
+        self._profiles.close(member_id)
         return self.lock_status(member_id)
 
     def create_reset_nonce(self, member_id: str) -> ResetNonce:
@@ -789,13 +823,25 @@ class SqliteVault:
             elif not self._verify_passcode(conn, member_id, passcode):
                 raise Forbidden("That passcode did not match.", code="wrong_passcode")
             conn.execute("DELETE FROM member_locks WHERE member_id = ?", (member_id,))
-        self._unlocked.discard(member_id)
+        self._profiles.close(member_id)
         return self.lock_status(member_id)
 
     def check_file_access(self, file_id: str) -> None:
-        """A file belongs to whoever's records use it; refuse it while any of them is locked."""
-        for r in self._q("SELECT DISTINCT member_id FROM records WHERE file_id = ?", (file_id,)):
+        """An attachment can belong to a private chat even without a record."""
+        if not self._hidden_members():
+            return
+        for r in self._q(
+            "SELECT member_id FROM records WHERE file_id = ? "
+            "UNION SELECT member_id FROM imports WHERE file_id = ? AND member_id IS NOT NULL "
+            "UNION SELECT id FROM members WHERE photo_file_id = ?",
+            (file_id, file_id, file_id),
+        ):
             self.check_access(r["member_id"])
+        for r in self._q(
+            "SELECT DISTINCT m.conversation_id FROM messages m, json_each(m.attachments_json) f WHERE f.value = ?",
+            (file_id,),
+        ):
+            self.check_conversation_access(r["conversation_id"])
 
     # ------------------------------------------------------------ usage
 
@@ -878,43 +924,39 @@ class SqliteVault:
                         for block in chunks():
                             out.write(block)
                 sha = h.hexdigest()
-                existing = self._one("SELECT * FROM files WHERE sha256 = ?", (sha,))
-                if existing is not None and self._blob_path(sha).exists():
-                    if original_name and not existing["original_name"]:
-                        with self._tx() as conn:
-                            conn.execute(
-                                "UPDATE files SET original_name = ? WHERE id = ?",
-                                (original_name, existing["id"]),
-                            )
-                        existing = self._one("SELECT * FROM files WHERE id = ?", (existing["id"],))
-                    return self._file_row(existing)
-                dest = self._blob_path(sha)
-                dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, dest)
+                if mime is None and original_name:
+                    mime = mimetypes.guess_type(original_name)[0]
+                kind = kind or sniff_kind(original_name, mime, head)
+                if mime is None:
+                    mime = {"pdf": "application/pdf", "fhir": "application/fhir+json",
+                            "ccda": "application/xml", "text": "text/plain"}.get(kind)
+                    if kind == "image":
+                        mime = _image_mime(head)
+                # Only publishing a finished blob needs the write lock. In
+                # particular, encryption above does not block other writers.
+                with self._tx() as conn:
+                    row = conn.execute("SELECT * FROM files WHERE sha256 = ?", (sha,)).fetchone()
+                    dest = self._blob_path(sha)
+                    if row is None or not dest.exists():
+                        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        os.chmod(tmp, 0o600)
+                        os.replace(tmp, dest)
+                    if row is None:
+                        fid = new_id()
+                        conn.execute(
+                            "INSERT INTO files(id, sha256, original_name, mime, bytes, kind, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (fid, sha, original_name, mime, size, kind, now_iso()),
+                        )
+                        row = conn.execute("SELECT * FROM files WHERE id = ?", (fid,)).fetchone()
+                    elif original_name and not row["original_name"]:
+                        conn.execute("UPDATE files SET original_name = ? WHERE id = ?", (original_name, row["id"]))
+                        row = conn.execute("SELECT * FROM files WHERE id = ?", (row["id"],)).fetchone()
+                    return self._file_row(row)
             finally:
                 tmp.unlink(missing_ok=True)
         finally:
             stream.close()
-        if mime is None and original_name:
-            mime = mimetypes.guess_type(original_name)[0]
-        kind = kind or sniff_kind(original_name, mime, head)
-        if mime is None:
-            mime = {"pdf": "application/pdf", "fhir": "application/fhir+json",
-                    "ccda": "application/xml", "text": "text/plain"}.get(kind)
-            if kind == "image":
-                mime = _image_mime(head)
-        with self._tx() as conn:
-            row = conn.execute("SELECT * FROM files WHERE sha256 = ?", (sha,)).fetchone()
-            if row is None:
-                fid = new_id()
-                conn.execute(
-                    "INSERT INTO files(id, sha256, original_name, mime, bytes, kind, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (fid, sha, original_name, mime, size, kind, now_iso()),
-                )
-                row = conn.execute("SELECT * FROM files WHERE id = ?", (fid,)).fetchone()
-        return self._file_row(row)
 
     def _file_db_row(self, file_id: str) -> Any:
         row = self._one("SELECT * FROM files WHERE id = ?", (file_id,))
@@ -1030,7 +1072,11 @@ class SqliteVault:
 
     def _remove_file_blobs(self, file_id_or_sha: str, sha: str | None = None) -> None:
         if sha:
-            self._blob_path(sha).unlink(missing_ok=True)
+            # A simultaneous re-import can claim the same content after
+            # the old file row was removed but before its cleanup ran.
+            with self._tx() as conn:
+                if not conn.execute("SELECT 1 FROM files WHERE sha256 = ?", (sha,)).fetchone():
+                    self._blob_path(sha).unlink(missing_ok=True)
         self._preview_blob(file_id_or_sha).unlink(missing_ok=True)
         for p in self.plain_dir.glob(f"{file_id_or_sha}*") if self.plain_dir.exists() else ():
             p.unlink(missing_ok=True)
@@ -1096,7 +1142,7 @@ class SqliteVault:
                 data["flag"] = _noted_flag(
                     data["flag"], data["value_num"], data["ref_low"], data["ref_high"],
                     title=data["title"], code=data["code"], unit=data["unit"], kind=data["kind"],
-                    sex=sex, age=age,
+                    sex=sex, age=age, ref_text=data["ref_text"],
                 )[0]
         return Record(**data)
 
@@ -1192,7 +1238,7 @@ class SqliteVault:
         if data["flag"] is None:
             data["flag"] = labcatalog.compute_flag(
                 rec.value_num, rec.ref_low, rec.ref_high, title=rec.title, code=rec.code,
-                unit=rec.unit, kind=rec.kind, sex=sex, age=age,
+                unit=rec.unit, kind=rec.kind, sex=sex, age=age, ref_text=rec.ref_text,
             )
         # An unconfirmed read never rewrites what the person already has (QA pass 4): when it
         # matches a visible record and is held (or the record was confirmed or typed by
@@ -1291,7 +1337,7 @@ class SqliteVault:
                 ).fetchone()
                 if clash:
                     raise Conflict("That person already has this record.")
-            value_fields = {"value_num", "ref_low", "ref_high", "unit"}
+            value_fields = {"value_num", "ref_low", "ref_high", "ref_text", "unit"}
             if "flag" not in changes and value_fields & changes.keys():
                 merged = {k: row[k] for k in row.keys()} | changes
                 sex, birth = self._sex_birth(conn, merged["member_id"])
@@ -1299,7 +1345,7 @@ class SqliteVault:
                 changes["flag"] = labcatalog.compute_flag(
                     merged["value_num"], merged["ref_low"], merged["ref_high"],
                     title=merged["title"], code=merged["code"], unit=merged["unit"],
-                    kind=merged["kind"], sex=sex, age=age,
+                    kind=merged["kind"], sex=sex, age=age, ref_text=merged["ref_text"],
                 )
             if changes:
                 changes["updated_at"] = now_iso()
@@ -1324,10 +1370,12 @@ class SqliteVault:
         for fid, sha in gone:
             self._remove_file_blobs(fid, sha)
 
-    def _drop_orphan_files(self, conn: Any, file_ids: Sequence[str]) -> list[tuple[str, str]]:
+    def _drop_orphan_files(self, conn: Any, file_ids: Sequence[str], *,
+                           keep_imports: bool = False) -> list[tuple[str, str]]:
         """Delete files no record, photo or message uses any more (inside a transaction).
         A finished import keeps its card but loses the link; a file an import is still
-        reading is kept. Returns (id, sha256) of the removed files, for blob removal."""
+        reading is kept. Removing a chat or replacing a profile photo must never
+        remove an import, even a finished one. Returns (id, sha256) for blob removal."""
         gone: list[tuple[str, str]] = []
         for fid in dict.fromkeys(file_ids):
             f = conn.execute("SELECT sha256 FROM files WHERE id = ?", (fid,)).fetchone()
@@ -1339,8 +1387,8 @@ class SqliteVault:
                 or conn.execute("SELECT 1 FROM messages WHERE attachments_json LIKE ? LIMIT 1",
                                 (f'%"{fid}"%',)).fetchone()
                 or conn.execute(
-                    "SELECT 1 FROM imports WHERE file_id = ? AND status IN ('queued', 'reading', 'needs_review') "
-                    "LIMIT 1", (fid,)).fetchone()
+                    "SELECT 1 FROM imports WHERE file_id = ? AND (? OR status IN ('queued', 'reading', 'needs_review')) "
+                    "LIMIT 1", (fid, keep_imports)).fetchone()
             )
             if in_use:
                 continue
@@ -1352,7 +1400,7 @@ class SqliteVault:
     def _hidden_members(self) -> list[str]:
         """Locked members not unlocked this launch: left out of whole-family reads (L5)."""
         locked = [r[0] for r in self._q("SELECT member_id FROM member_locks")]
-        return [m for m in locked if m not in self._unlocked]
+        return [m for m in locked if not self._profiles.contains(m)]
 
     def list_records(self, query: RecordQuery) -> RecordPage:
         where: list[str] = []
@@ -1599,6 +1647,72 @@ class SqliteVault:
             created_at=row["created_at"], finished_at=row["finished_at"],
         )
 
+    def manual_labs(self, member_id: str, readings: Sequence[RecordIn], *, confirm: bool) -> list[bool]:
+        """Match the other importers' keys without replacing a report or hand correction."""
+        with self._tx() as conn:
+            self._require_member(conn, member_id)
+            self.check_access(member_id)
+            seen: set[str] = set()
+            duplicates = []
+            members = {}
+            for r in readings:
+                if (r.member_id != member_id or r.source != "manual" or r.kind != "lab"
+                        or r.import_id or r.file_id or not r.dedupe_key or not r.reviewed or r.held):
+                    raise BadRequest("Check these lab results before saving.")
+                repeated = r.dedupe_key in seen or conn.execute(
+                    "SELECT 1 FROM records WHERE member_id = ? AND dedupe_key = ?",
+                    (member_id, r.dedupe_key),
+                ).fetchone() is not None
+                duplicates.append(repeated)
+                seen.add(r.dedupe_key)
+                if confirm and not repeated:
+                    self._upsert(conn, r, members)
+            self.check_access(member_id)
+            return duplicates
+
+    def import_iphone(self, member_id: str, readings: Sequence[RecordIn]) -> Import:
+        """Nothing lands before confirmation. A repeat never rewrites reviewed results."""
+        with self._tx() as conn:
+            self._require_member(conn, member_id)
+            self.check_access(member_id)
+            row = self.create_import(ImportCreate(
+                source="apple_health", member_id=member_id, label="Apple Health from iPhone"))
+            added, existing = Counter(), Counter()
+            changed = 0
+            members = {}
+            for r in readings:
+                if (r.member_id != member_id or r.source != "apple_health" or r.kind not in ("lab", "vital")
+                        or r.import_id or r.file_id or not r.dedupe_key):
+                    raise BadRequest("These readings cannot be added to this profile.")
+                prior = conn.execute(
+                    "SELECT source, reviewed, held, value_num, detail_json FROM records "
+                    "WHERE member_id = ? AND dedupe_key = ?", (member_id, r.dedupe_key),
+                ).fetchone()
+                kind = "labs" if r.kind == "lab" else "vitals"
+                if prior is not None:
+                    # Update partial daily totals from an earlier phone transfer.
+                    # Never replace a hand correction, held row, document or ZIP import.
+                    if (not r.detail.get("daily") or prior["reviewed"] or prior["held"]
+                            or prior["source"] != "apple_health" or prior["value_num"] == r.value_num
+                            or _loads(prior["detail_json"], {}).get("source") != "Haven for iPhone"):
+                        existing[kind] += 1
+                        continue
+                    changed += 1
+                else:
+                    added[kind] += 1
+                self._upsert(conn, r.model_copy(update={"import_id": row.id}), members)
+            self.check_access(member_id)
+            n = sum(added.values())
+            message = [f"Added {n:,} new reading{'s' if n != 1 else ''}."]
+            if changed:
+                message.append(f"Updated {changed:,} daily measurement{'s' if changed != 1 else ''}.")
+            if existing:
+                message.append(f"Already in Haven: {sum(existing.values()):,}.")
+            return self.update_import(row.id, ImportUpdate(
+                status="done", progress=1, finished_at=now_iso(), message=" ".join(message),
+                counts=dict(added), already_had=dict(existing),
+            ))
+
     def create_import(self, data: ImportCreate) -> Import:
         iid = new_id()
         with self._tx() as conn:
@@ -1632,6 +1746,10 @@ class SqliteVault:
 
     def update_import(self, import_id: str, update: ImportUpdate) -> Import:
         changes = update.model_dump(exclude_unset=True)
+        discard = changes.pop("discard_file", False)
+        if discard and changes.get("status") != "failed":
+            raise BadRequest("A file can be discarded only when an import fails.")
+        gone = []
         if "counts" in changes:
             changes["counts_json"] = _json(changes.pop("counts") or {})
         if "patient" in changes:
@@ -1659,6 +1777,8 @@ class SqliteVault:
                 and "finished_at" not in changes and not row["finished_at"]
             ):
                 changes["finished_at"] = now_iso()
+            if discard:
+                changes.update(file_id=None, patient_json=None, suggested_member_id=None)
             if changes.get("status") == "done" and "progress" not in changes:
                 changes["progress"] = 1.0
             if changes:
@@ -1671,6 +1791,10 @@ class SqliteVault:
                 self._set_document_hold(conn, import_id, True)
             elif was_in_review or changes.get("status") == "done":
                 self._set_document_hold(conn, import_id, False)
+            if discard and row["file_id"]:
+                gone = self._drop_orphan_files(conn, [row["file_id"]], keep_imports=True)
+        for fid, sha in gone:
+            self._remove_file_blobs(fid, sha)
         return self.get_import(import_id)
 
     def review_import(self, import_id: str, review: ReviewRequest) -> Import:
@@ -1970,8 +2094,10 @@ class SqliteVault:
                 )
             }
             import_ids = [i for i in import_ids if i in found]
+        scope = _loads(row["scope_json"], None)
         return Message(
-            import_ids=import_ids,
+            import_ids=import_ids, scope_member_ids=scope,
+            answered_for=scope[0] if row["role"] == "assistant" and scope and len(scope) == 1 else None,
             id=row["id"], conversation_id=row["conversation_id"], role=row["role"],
             content=row["content"], attachments=_loads(row["attachments_json"], []),
             emergency=_loads(row["emergency_json"], None), summary=_loads(row["summary_json"], None),
@@ -1990,12 +2116,56 @@ class SqliteVault:
             )
         return self._conv_row(self._one("SELECT * FROM conversations WHERE id = ?", (cid,)))
 
+    def _private_conversations(self, conversation_id: str | None = None) -> set[str]:
+        """No title, history, attachment or model context from a closed profile.
+
+        Older messages did not record their scope. They may have switched
+        people without citing records, so those chats wait for all unlocks.
+        """
+        hidden = self._hidden_members()
+        if not hidden:
+            return set()
+        sql = (
+            "SELECT c.id FROM conversations c WHERE (c.member_id IN (SELECT value FROM json_each(?)) "
+            "OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND "
+            "(m.scope_json IS NULL OR NOT json_valid(m.scope_json) OR EXISTS "
+            "(SELECT 1 FROM json_each(m.scope_json) WHERE value IN (SELECT value FROM json_each(?))))))"
+        )
+        params = [_json(hidden), _json(hidden)]
+        if conversation_id:
+            sql += " AND c.id = ?"
+            params.append(conversation_id)
+        return {row[0] for row in self._q(sql, params)}
+
+    def check_conversation_access(self, conversation_id: str) -> None:
+        if self._private_conversations(conversation_id):
+            raise MemberLocked("This conversation includes a locked profile. Unlock it in Family to continue.")
+
+    def include_message_members(self, message_id: str, member_ids: Sequence[str]) -> None:
+        """Extend the question's scope when an attachment changes who it is about."""
+        if not member_ids:
+            return
+        with self._tx() as conn:
+            row = conn.execute("SELECT scope_json FROM messages WHERE id = ?", (message_id,)).fetchone()
+            if row is None:
+                raise NotFound("That message is not in Haven.")
+            if row["scope_json"] is None:
+                return
+            previous = set(_loads(row["scope_json"], []))
+            extra = set(member_ids) - previous
+            if extra:
+                for mid in extra:
+                    self._require_member(conn, mid)
+                conn.execute("UPDATE messages SET scope_json = ? WHERE id = ?",
+                             (_json(sorted(previous | extra)), message_id))
+
     def get_conversation(self, conversation_id: str) -> ConversationDetail:
         row = self._one("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
         if row is None:
             raise NotFound("That conversation is not in Haven.")
         if row["member_id"]:
             self.check_access(row["member_id"])
+        self.check_conversation_access(conversation_id)
         msgs = self._q(
             "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, rowid", (conversation_id,)
         )
@@ -2009,9 +2179,8 @@ class SqliteVault:
             )
         else:
             rows = self._q("SELECT * FROM conversations ORDER BY updated_at DESC, id DESC")
-            hidden = set(self._hidden_members())
-            rows = [r for r in rows if r["member_id"] not in hidden]
-        return [self._conv_row(r) for r in rows]
+        private = self._private_conversations()
+        return [self._conv_row(r) for r in rows if r["id"] not in private]
 
     def update_conversation(self, conversation_id: str, *, title: str | None = None) -> Conversation:
         with self._tx() as conn:
@@ -2025,9 +2194,15 @@ class SqliteVault:
 
     def delete_conversation(self, conversation_id: str) -> None:
         with self._tx() as conn:
+            photos = [r[0] for r in conn.execute(
+                "SELECT DISTINCT f.value FROM messages m, json_each(m.attachments_json) f "
+                "WHERE m.conversation_id = ?", (conversation_id,))]
             cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             if cur.rowcount == 0:
                 raise NotFound("That conversation is not in Haven.")
+            gone = self._drop_orphan_files(conn, photos, keep_imports=True)
+        for fid, sha in gone:
+            self._remove_file_blobs(fid, sha)
 
     def update_message(self, message_id: str, *, emergency: Emergency | None) -> Message:
         """Set (or clear) the emergency card on a saved message, e.g. one raised by the
@@ -2084,15 +2259,34 @@ class SqliteVault:
             conv = conn.execute("SELECT * FROM conversations WHERE id = ?", (msg.conversation_id,)).fetchone()
             if conv is None:
                 raise NotFound("That conversation is not in Haven.")
+            scope = set(msg.scope_member_ids if msg.scope_member_ids is not None
+                        else [conv["member_id"]] if conv["member_id"] else [])
+            for profile_id in scope:
+                self._require_member(conn, profile_id)
+            # Preserve the real owner of each attachment and cited source,
+            # even when a future move changes its attribution.
+            for source in msg.sources:
+                if source.record_id:
+                    row = conn.execute("SELECT member_id FROM records WHERE id = ?", (source.record_id,)).fetchone()
+                    if row and row[0]:
+                        scope.add(row[0])
+            for iid in import_ids:
+                row = conn.execute("SELECT member_id FROM imports WHERE id = ?", (iid,)).fetchone()
+                if row and row[0]:
+                    scope.add(row[0])
+            for fid in msg.attachments:
+                scope.update(row[0] for row in conn.execute(
+                    "SELECT member_id FROM records WHERE file_id = ? UNION SELECT member_id FROM imports "
+                    "WHERE file_id = ? AND member_id IS NOT NULL", (fid, fid)))
             conn.execute(
                 "INSERT INTO messages(id, conversation_id, role, content, attachments_json, emergency_json, "
-                "summary_json, sources_json, second_look_json, model, imports_json, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "summary_json, sources_json, second_look_json, model, imports_json, created_at, scope_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     mid, msg.conversation_id, msg.role, msg.content,
                     _json(msg.attachments) if msg.attachments else None, _json(msg.emergency),
                     _json(msg.summary), _json(msg.sources) if msg.sources else None,
-                    _json(msg.second_look), msg.model, _json(import_ids) if import_ids else None, now,
+                    _json(msg.second_look), msg.model, _json(import_ids) if import_ids else None, now, _json(sorted(scope)),
                 ),
             )
             title = conv["title"]
@@ -2115,9 +2309,10 @@ class SqliteVault:
         with self._tx() as conn:
             self._require_member(conn, data.member_id)
             conn.execute(
-                "INSERT INTO visits(id, member_id, title, clinician, visit_date, reason, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (vid, data.member_id, data.title.strip(), data.clinician, data.visit_date, data.reason, now, now),
+                "INSERT INTO visits(id, member_id, title, clinician, visit_date, reason, questions_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (vid, data.member_id, data.title.strip(), data.clinician, data.visit_date, data.reason,
+                 _json(list(dict.fromkeys(q.strip() for q in data.questions if q.strip()))), now, now),
             )
         return self.get_visit(vid)
 
@@ -2147,9 +2342,20 @@ class SqliteVault:
         if "questions" in changes:
             qs = [q.strip() for q in (changes.pop("questions") or []) if q and q.strip()]
             changes["questions_json"] = _json(qs)
+        additions = changes.pop("add_questions", None)
+        if additions and "questions_json" in changes:
+            raise BadRequest("Choose whether to add questions or replace them.")
         with self._tx() as conn:
-            if conn.execute("SELECT 1 FROM visits WHERE id = ?", (visit_id,)).fetchone() is None:
+            row = conn.execute("SELECT * FROM visits WHERE id = ?", (visit_id,)).fetchone()
+            if row is None:
                 raise NotFound("That visit is not in Haven.")
+            self.check_access(row["member_id"])
+            if additions:
+                questions = _loads(row["questions_json"], [])
+                for q in additions:
+                    if q.strip() and q.strip() not in questions:
+                        questions.append(q.strip())
+                changes["questions_json"] = _json(questions)
             if changes:
                 changes["updated_at"] = now_iso()
                 sets = ", ".join(f"{k} = ?" for k in changes)
@@ -2193,7 +2399,7 @@ class SqliteVault:
                 # (development) is left to the ModelManager.
                 if models.resolve().is_relative_to(self.home.resolve()):
                     shutil.rmtree(models, ignore_errors=True)
-            self._unlocked.clear()
+            self._profiles.clear()
             self._reset_nonces.clear()
             if self._key_store is not None:
                 with contextlib.suppress(Exception):
@@ -2295,7 +2501,9 @@ def _build_series(
     real but unconvertible unit gets its own series; a misread unit is repaired ("mg/dI")
     or, when it cannot be, left out of the chart (it is still in Records) rather than
     starting a new series."""
-    lab = labcatalog.lookup(title=rows[-1]["title"], code=rows[-1]["code"])
+    lab = labcatalog.lookup(title=rows[-1]["title"], code=rows[-1]["code"], unit=rows[-1]["unit"])
+    if lab is None:
+        lab = labcatalog.lookup(title=rows[-1]["title"], code=rows[-1]["code"])
     if lab is not None and lab.key != base_key:
         lab = None  # grouped apart by its unit (e.g. Lp(a) in nmol/L): not that table entry's series
     words = [r for r in rows if r["value_num"] is None]  # results in words: no conversion
@@ -2303,16 +2511,19 @@ def _build_series(
     units = [labcatalog.repair_unit(r["unit"], lab) for r in rows]
     target = labcatalog.preferred_unit(lab, prefer)
     if target is None:
-        counts = Counter(u for u in units if u) or Counter(
-            labcatalog.norm_unit(r["unit"]) for r in words if r["unit"])
+        candidates = [u for u in units if u] or [
+            labcatalog.norm_unit(r["unit"]) for r in words if r["unit"]]
+        counts = Counter(candidates)
         if counts:  # most results; on a tie, the one used most recently
             best = max(counts.values())
-            target = next(u for u in reversed(units) if counts.get(u) == best)
+            target = next(u for u in reversed(candidates) if counts.get(u) == best)
         else:
             target = ""
-    buckets: dict[str, list[tuple[Any, float, float | None, float | None, str]]] = defaultdict(list)
+    buckets: dict[str, list[tuple[Any, float | None, float | None, float | None, str]]] = defaultdict(list)
     for r, unit in zip(rows, units, strict=True):
-        value = labcatalog.convert(r["value_num"], unit, target, lab)
+        # Do not quietly assign a unit to an unlabelled number.
+        missing = not unit and target and r["kind"] == "lab"
+        value = None if missing else labcatalog.convert(r["value_num"], unit, target, lab)
         if value is None:
             if lab is not None and unit and not labcatalog.known_unit(unit):
                 continue  # a misread unit: not a new series
@@ -2327,52 +2538,56 @@ def _build_series(
     for unit, items in buckets.items():
         if not items:
             continue
-        items.sort(key=lambda it: ((it[0]["occurred_at"] or it[0]["created_at"]), it[0]["id"]))
+        def test_date(row: Any) -> str:
+            return row["occurred_at"] or ("" if row["kind"] == "lab" else row["created_at"])
+
+        items.sort(key=lambda it: (test_date(it[0]), it[0]["id"]))
         key = base_key if unit == target else f"{base_key}--{_slug(unit or 'no-unit')}"
         latest_row = items[-1][0]
-        # The range shown: from the latest result printed in this very unit, else the latest
-        # converted one, else the table's band for the latest result's day.
-        native = [it for it in items if it[4] == unit and (it[2] is not None or it[3] is not None)]
-        ranged = native or [it for it in items if it[2] is not None or it[3] is not None]
-        lo, hi = (ranged[-1][2], ranged[-1][3]) if ranged else (None, None)
-        if lo is None and hi is None and lab is not None:
-            lo, hi = labcatalog.typical_range(
-                lab, unit or lab.unit, sex, age_at(birth, latest_row["occurred_at"] or latest_row["created_at"]))
         points = []
         for r, value, p_lo, p_hi, own in items:
-            stored = r["flag"]
-            if value is None:  # a result in words keeps the report's own flag
-                points.append(LabPoint(
-                    date=(r["occurred_at"] or r["created_at"])[:10], value=None, flag=stored,
-                    record_id=r["id"], text=(r["value_text"] or "").strip() or None,
-                ))
-                continue
-            if ranged and stored not in ("critical_low", "critical_high"):
-                # A printed range is shown: every point is flagged against that same range
-                # (converted), so the chart never says "above" inside its own band.
-                stored, p_lo, p_hi = None, lo, hi
-            flag, note = _noted_flag(  # the person's age on the day of that result
-                stored, value, p_lo, p_hi, title=r["title"], code=r["code"], unit=unit,
-                kind=r["kind"], sex=sex, age=age_at(birth, r["occurred_at"] or r["created_at"]),
+            when = test_date(r)
+            age = age_at(birth, when)
+            # Compute in the original unit at full precision. A different display
+            # preference or a later report must never rewrite an earlier flag.
+            flag, note = _noted_flag(
+                r["flag"], r["value_num"], r["ref_low"], r["ref_high"],
+                title=r["title"], code=r["code"], unit=own,
+                kind=r["kind"], sex=sex, age=age, ref_text=r["ref_text"],
             )
-            # printed decimals apply while the value is the printed one (not converted)
-            unchanged = abs(value - float(r["value_num"])) <= 1e-12 * max(1.0, abs(value))
-            decimals = _loads(r["detail_json"], {}).get("decimals") if unchanged else None
+            origin = None
+            if value is None:
+                p_lo = p_hi = None  # e.g. <5 mmol/L is text, never converted to mg/dL
+            elif p_lo is not None or p_hi is not None:
+                origin = "record"
+            elif lab and (unit or not lab.unit) and not r["ref_text"]:
+                p_lo, p_hi = labcatalog.typical_range(lab, unit, sex, age)
+                if p_lo is not None or p_hi is not None:
+                    origin = "guide"
+            if r["ref_text"] and not origin:
+                origin = "record"
+            # Unconverted lab values and their bounds are as precise as the source,
+            # even when a FHIR record has no formatting metadata.
+            if own != unit or r["kind"] != "lab":
+                value, p_lo, p_hi = _round(value), _round(p_lo), _round(p_hi)
             points.append(LabPoint(
-                date=(r["occurred_at"] or r["created_at"])[:10], value=_round(value, decimals),
-                flag=flag, record_id=r["id"], note=note,
+                date=when[:10], value=value, flag=flag, record_id=r["id"], note=note,
+                text=(r["value_text"] or "").strip() or None if value is None else None,
+                ref_low=p_lo, ref_high=p_hi,
+                range_source=origin, ref_text=r["ref_text"], original_unit=r["unit"],
+                original_value=r["value_num"], provider=r["provider"], source=r["source"],
+                test_code=r["code"], revision=result_revision(_loads(r["detail_json"], {})),
             ))
-        printed = [d for it in items if it[4] in (unit, "")
-                   if isinstance(d := _loads(it[0]["detail_json"], {}).get("decimals"), int)]
-        range_decimals = max(printed) if printed else None
         shown_unit = _display_unit(unit, items)
         title, display_unit = labcatalog.display(
             latest_row["title"], latest_row["code"], shown_unit, kind=latest_row["kind"])
         out.append(LabSeries(
             key=key, title=title,
+            guide=labcatalog.reading_guide(lab.key) if lab else None,
             code=(lab.loinc if lab else None) or latest_row["code"],
             unit=shown_unit, display_unit=display_unit, latest=points[-1],
-            ref_low=_round(lo, range_decimals), ref_high=_round(hi, range_decimals), points=points,
+            ref_low=points[-1].ref_low, ref_high=points[-1].ref_high, points=points,
+            what=lab.what if lab else None, search_terms=list(lab.synonyms) if lab else [],
             count=len(points),
             note=points[-1].note,
         ))
@@ -2517,7 +2732,7 @@ def _worse(a: str | None, b: str | None) -> str | None:
     return a if _FLAG_RANK.get(a, 0) >= _FLAG_RANK.get(b, 0) else b
 
 
-def _display_unit(unit: str, items: list[tuple[Any, float, float | None, float | None]]) -> str | None:
+def _display_unit(unit: str, items: list[tuple[Any, float | None, float | None, float | None, str]]) -> str | None:
     """The unit as the sources wrote it (the most used spelling; on a tie the latest), not
     our normalised form. UCUM codes ("Cel", "mm[Hg]") show the plain spelling instead."""
     if not unit:
@@ -2534,13 +2749,12 @@ def _display_unit(unit: str, items: list[tuple[Any, float, float | None, float |
     return next(sp for sp in reversed(spellings) if counts[sp] == best)
 
 
-def _round(value: float | None, decimals: Any = None) -> float | None:
-    """Round for display. A value shown in the unit it was printed in keeps at least the
-    decimals the report printed (``detail.decimals``: specific gravity 1.025 stays 1.025)."""
+def _round(value: float | None) -> float | None:
+    """Round a converted measurement for display, keeping small values nonzero."""
     if value is None:
         return None
-    if isinstance(decimals, int) and not isinstance(decimals, bool) and 0 <= decimals <= 6:
-        return round(value, max(2, decimals))
+    if abs(value) < 0.01:
+        return float(f"{value:.4g}")
     if abs(value) >= 100:
         return round(value, 1)
     if abs(value) >= 1:

@@ -144,3 +144,144 @@ def test_us_keeps_its_crisis_line_and_poison_control() -> None:
     assert any("1-800-222-1222" in s for s in od.steps)
     uk = screen("my son swallowed a load of pills", country="GB")
     assert not any("1-800" in s for s in uk.steps)
+
+@pytest.mark.parametrize("text,level", [
+    ("My legs are swollen and I'm short of breath.", "emergency"),
+    ("Both ankles are puffy. He is coughing up blood.", "emergency"),
+    ("I have chest pain. My left leg is swollen.", "emergency"),
+    ("Her left calf has swollen up since this morning.", "urgent"),
+    ("Both ankles are very swollen, red and hot.", "urgent"),
+    ("There's sudden swelling of my feet.", "urgent"),
+    ("My swollen feet are getting worse but I have no shortness of breath.", "urgent"),
+    ("What if my ankles get swollen and I feel breathless?", None),
+    ("Why can swelling of the legs cause breathlessness?", None),
+    ("Her feet were swollen years ago. She has no chest pain.", None),
+    ("My legs are not swollen. I am not short of breath.", None),
+    ("My ankles are swollen after standing, no chest pain or breathlessness.", None),
+    ("His ankles are swollen. If he gets chest pain, what should I do?", None),
+    ("My ankles are swollen. He had chest pain years ago.", None),
+])
+def test_swelling_is_screened_in_context(text, level):
+    e = screen(text)
+    assert (e.level if e else None) == level
+
+
+def test_followup_is_for_current_swelling_with_duration_or_risk_only():
+    from haven.brain.redflags import swelling_followup
+
+    assert swelling_followup("My feet have been swollen for a few days.", [])
+    assert swelling_followup("Her ankles are swollen.", ["Chronic kidney disease, stage 3"])
+    assert not swelling_followup("My feet are not swollen.", ["Heart failure"])
+    assert not swelling_followup("What can cause swelling in the legs?", ["Heart failure"])
+    assert not swelling_followup("My feet are puffy after the flight.", [])
+
+
+@pytest.mark.parametrize("text", [
+    "My hair is turning gray quite early. How does this happen?",
+    "His beard has turned grey recently",
+    "The leaflet says this medicine may cause suicidal thoughts. Should I ask before I start?",
+    "Drug label says it may cause dizziness, suicidal thoughts and nausea. I'm checking before I take it.",
+    "I am confused about my new prescription.",
+    "I am a little confused about which lab is which.",
+    "My 9 yo weighs 104.4 lb. Is that ok?",
+    "My daughter's friend put a toy in her backpack",
+    "My four-year-old has dark hair and a mild fever",
+])
+def test_non_symptom_context(text: str) -> None:
+    assert screen(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "My hair is going grey and my lips are turning blue!",
+    "His face is going gray",
+    "The leaflet mentions suicidal thoughts. That's how I feel.",
+    "Before I start this, the leaflet says it may cause nausea and I'm suicidal now",
+    "The label says it may cause suicidal thoughts. I already have those thoughts.",
+    "My partner is suddenly disoriented and acting strange",
+    "Dad woke up very confused and doesn't know where he is",
+    "My sister doesn't recognize me all of a sudden",
+    "Mom was fine yesterday. Now she's muddled and doesn't know what day it is.",
+    "My child is turning gray after he swallowed something",
+])
+def test_active_symptoms_remain_emergencies(text: str) -> None:
+    hit = screen(text)
+    assert hit is not None and hit.level == "emergency"
+
+
+@pytest.mark.parametrize("text", [
+    "My 4 year old is 104.3 and feels awful",
+    "My 5 month old is 101.8 and fussy",
+    "My 8yo cries when he pees and has a fever",
+    "My son says peeing stings, his temperature is 102 F.",
+    "My daughter has a fever and her pee is getting darker",
+    "I have a fish bone stuck in my throat",
+    "A bead went right into her ear and it's still there",
+    "My son pushed a bit of plastic into his nose",
+    "A dog bit my finger yesterday. Now I see two punctures",
+    "A cat bit my hand and it has gone red",
+])
+def test_signs_needing_a_prompt_check(text: str) -> None:
+    hit = screen(text)
+    assert hit is not None and hit.level in ("emergency", "urgent")
+
+
+@pytest.mark.parametrize("text", [
+    "My husband has crushing pressure behind the breastbone and is sweating",
+    "Sharp pain low in my belly, then I passed out",
+    "My watch says 175 bpm and I just blacked out",
+    "My dad slipped earlier. He can't get himself back up.",
+    "He has fallen down and can't get himself back up.",
+    "He brought up bright red blood after dinner",
+    "She is vomiting what looks like coffee grounds",
+    "My 11 year old had a fever then went stiff and started twitching",
+    "He feels like he's burning up and has a stiff neck",
+    "My 10-year-old was out cold after a fall and keeps vomiting",
+    "My wife had a bike crash with no helmet, blacked out and now keeps vomiting",
+    "There's sudden severe pain on one side of my groin",
+    "My son's in awful pain in his testicle and vomiting",
+    "He swallowed an entire pack of sleeping pills",
+    "Suddenly can't cough or speak. He's clutching his throat.",
+    "She has a fever and her neck is stiff, but no rash",
+    "My 4 month old has diarrhea, no tears and is barely moving",
+])
+def test_direct_signs_do_not_wait_for_the_model(text: str) -> None:
+    hit = screen(text)
+    assert hit and hit.level == "emergency"
+
+
+@pytest.mark.parametrize("text", [
+    "My nose has been bleeding for 22 minutes.",
+    "This nosebleed will not stop.",
+    "I've had a nose bleed for over half an hour now",
+])
+def test_nosebleed_gets_appropriate_first_aid(text: str) -> None:
+    hit = screen(text)
+    assert hit and hit.level == "emergency" and hit.rule == "nosebleed"
+    assert "lean forward" in " ".join(hit.steps).lower()
+    assert "lying down" not in " ".join(hit.steps).lower()
+
+
+@pytest.mark.parametrize("text", [
+    "I had a nosebleed that stopped after 2 minutes",
+    "My watch says I hit 165 running intervals, no fainting or chest pain.",
+    "I've got a sore groin after the gym.",
+    "He fell asleep, does he have to get up early for bloodwork?",
+    "The pain after exercise is mild. I didn't black out.",
+    "How should we help if someone is choking?",
+    "She had a fall years ago. She can't get her bike back up the hill.",
+])
+def test_ordinary_context_remains_clear(text: str) -> None:
+    hit = screen(text)
+    assert not hit or hit.level != "emergency"
+
+
+@pytest.mark.parametrize("text", [
+    "My brother fell down, now he's not answering me",
+    "He's cutting himself right now",
+    "My nose is bleeding and I'm turning pale",
+    "I just got sudden unbearable pain in my back",
+    "She describes the pain in her stomach as like being stabbed",
+])
+def test_get_help_now_even_before_we_know_the_cause(text: str) -> None:
+    hit = screen(text)
+    assert hit is not None and hit.level == "emergency"

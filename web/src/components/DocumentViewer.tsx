@@ -1,0 +1,254 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { api, fileUrl, previewUrl } from "../api/client";
+import type { HealthRecord } from "../api/types";
+import { useApp } from "../app/state";
+import { longDate } from "../lib/format";
+import { errorWords, useResource } from "../lib/hooks";
+import { evidenceLine, pictureBox, sourcePage, usePdfPage, type Box } from "../lib/page";
+import { Icon } from "./Icon";
+import { Button, IconButton, useFocusTrap } from "./ui";
+
+type Props = {
+  fileId: string;
+  name: string;
+  onClose: () => void;
+  note?: string | null;
+  record?: HealthRecord | null;
+};
+
+export function DocumentViewer(props: Props) {
+  return <Viewer key={`${props.fileId}-${props.record?.id ?? ""}`} {...props} />;
+}
+
+function Viewer({ fileId, name, onClose, note, record }: Props) {
+  const { memberById } = useApp();
+  const selected = record?.file_id && record.file_id !== fileId ? null : record;
+  const origin = sourcePage(selected);
+  const evidence = evidenceLine(selected);
+  const [page, setPage] = useState(origin ?? 1);
+  const [count, setCount] = useState(0);
+  const [password, setPassword] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const [showText, setShowText] = useState(true);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [invert, setInvert] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(rootRef, true);
+
+  const info = useResource((signal) => api.fileInfo(fileId, signal), [fileId]);
+  const file = info.data;
+  const pdf = file?.kind === "pdf" || file?.mime?.split(";")[0]?.trim().toLowerCase() === "application/pdf";
+  const image = usePdfPage(pdf ? fileId : null, page, password, page === origin ? evidence : "");
+  const textFile = useResource((signal) => file?.has_text ? api.fileText(fileId, signal) : Promise.resolve(null), [fileId, file?.has_text]);
+  const text = textFile.data?.text;
+  const parts = text?.split("\f");
+  const aligned = pdf && parts?.length === count;
+  const readable = (aligned ? parts?.[page - 1] : text)?.trim();
+  const mark = image.box ?? pictureBox(selected, page);
+  const who = selected ? memberById(selected.member_id) : null;
+  const firstLine = selected?.summary?.split(/\n|(?<=\.)\s/)[0]?.trim() || null;
+  const about = [who?.name, selected?.occurred_at ? longDate(selected.occurred_at) : null, firstLine].filter(Boolean).join(", ");
+  const url = pdf ? image.url : file ? previewUrl(fileId) : null;
+  const error = image.error || info.error;
+  useEffect(() => {
+    if (image.count) setCount(image.count);
+  }, [image.count]);
+
+  const fit = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    drag.current = null;
+  }, []);
+  const go = useCallback((number: number) => {
+    if (number < 1 || number > (count || 1) || !Number.isInteger(number)) return;
+    setPage(number);
+    setFailed(false);
+    fit();
+  }, [count, fit]);
+
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return onClose();
+      if (e.target instanceof HTMLInputElement || e.metaKey || e.altKey || e.ctrlKey) return;
+      if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(6, z * 1.25));
+      else if (e.key === "-") setZoom((z) => Math.max(0.5, z / 1.25));
+      else if (e.key === "0") fit();
+      else if (e.key === "ArrowLeft") go(page - 1);
+      else if (e.key === "ArrowRight") go(page + 1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [onClose, page, go, fit]);
+
+  const onDown = (e: ReactPointerEvent) => {
+    if (!url || failed || e.button !== 0) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+  };
+  const onMove = (e: ReactPointerEvent) => {
+    if (!drag.current) return;
+    setPan({ x: drag.current.px + e.clientX - drag.current.x, y: drag.current.py + e.clientY - drag.current.y });
+  };
+  const reset = () => {
+    fit();
+    setBrightness(100);
+    setContrast(100);
+    setInvert(false);
+  };
+
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" aria-label={`Viewing ${name}`} ref={rootRef} tabIndex={-1}>
+      <header className="viewer-bar">
+        <div className="viewer-title">
+          <Icon name="document" size={18} />
+          <span className="viewer-name">
+            <span>{name}</span>
+            {about ? <span className="viewer-about">{about}</span> : null}
+          </span>
+          {note ? <span className="viewer-note">{note}</span> : null}
+        </div>
+        <div className="viewer-tools">
+          <IconButton icon="zoomOut" label="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} />
+          <span className="viewer-zoom num">{Math.round(zoom * 100)}%</span>
+          <IconButton icon="zoomIn" label="Zoom in" onClick={() => setZoom((z) => Math.min(6, z * 1.25))} />
+          <IconButton icon="fit" label="Fit to window" onClick={fit} />
+          <span className="viewer-sep" />
+          <label className="viewer-slider">
+            <Icon name="sun" size={16} />
+            <span className="sr-only">Brightness</span>
+            <input type="range" min={40} max={200} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
+          </label>
+          <label className="viewer-slider">
+            <Icon name="contrast" size={16} />
+            <span className="sr-only">Contrast</span>
+            <input type="range" min={40} max={250} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} />
+          </label>
+          <button type="button" className={`viewer-toggle${invert ? " on" : ""}`} aria-pressed={invert} onClick={() => setInvert((v) => !v)}>
+            <Icon name="invert" size={16} />
+            Invert
+          </button>
+          <Button size="sm" variant="quiet" onClick={reset}>Reset</Button>
+          <span className="viewer-sep" />
+          {text || evidence ? (
+            <button type="button" className={`viewer-toggle${showText ? " on" : ""}`} aria-pressed={showText} onClick={() => setShowText((v) => !v)}>
+              <Icon name="document" size={16} />
+              Text
+            </button>
+          ) : null}
+          <a className="btn btn-quiet btn-sm" href={fileUrl(fileId)} download={file?.original_name || name} aria-label="Save the original">
+            <Icon name="download" size={16} />
+            <span>Original</span>
+          </a>
+        </div>
+        <IconButton icon="close" label="Close viewer" data-autofocus onClick={onClose} />
+      </header>
+      <div className="viewer-body">
+        <div className="viewer-paper">
+          <div
+            className="viewer-stage"
+            onPointerDown={onDown}
+            onPointerMove={onMove}
+            onLostPointerCapture={() => (drag.current = null)}
+            onWheel={(e) => {
+              if (!url || failed) return;
+              if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 40) {
+                setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+                return;
+              }
+              setZoom((z) => Math.min(6, Math.max(0.5, z * (e.deltaY < 0 ? 1.1 : 0.9))));
+            }}
+          >
+            {error?.code === "needs_password" ? (
+              <OpenPdf message={errorWords(error)} onOpen={(value) => value === password ? image.retry() : setPassword(value)} />
+            ) : failed || error ? (
+              <div className="viewer-missing">
+                <p role="alert">{error ? errorWords(error) : "There is no picture of this document to show yet."}</p>
+                {page !== 1 ? <button className="viewer-toggle" onClick={() => go(1)}>Go to the first page</button> : null}
+                <a className="btn btn-secondary btn-md" href={fileUrl(fileId)} download={file?.original_name || name}>
+                  <Icon name="download" size={18} />
+                  <span>Save the original</span>
+                </a>
+              </div>
+            ) : !url ? <span role="status">Opening page {page}…</span> : (
+              <PageImage
+                key={url} src={url} alt={pdf ? `Page ${page} from ${name}` : `Page from ${name}`}
+                box={mark} onFailure={() => setFailed(true)}
+                transform={`translate(${pan.x}px, ${pan.y}px) scale(${zoom})`}
+                filter={`brightness(${brightness}%) contrast(${contrast}%)${invert ? " invert(1)" : ""}`}
+              />
+            )}
+          </div>
+          {count > 1 ? (
+            <nav className="viewer-pages" aria-label="Document pages">
+              <IconButton icon="chevronLeft" label="Previous page" disabled={page <= 1} onClick={() => go(page - 1)} />
+              <form key={page} onSubmit={(e) => {
+                e.preventDefault();
+                go(Number((e.currentTarget.elements.namedItem("page") as HTMLInputElement).value));
+              }}>
+                <span aria-live="polite" className="sr-only">Page {page} of {count}</span>
+                <input name="page" aria-label="Go to page" className="num" min={1} max={count} step={1} type="number"
+                  defaultValue={page} onBlur={(e) => { e.currentTarget.value = String(page); }} />
+                <span aria-hidden="true">of {count}</span>
+              </form>
+              <IconButton icon="chevronRight" label="Next page" disabled={page >= count} onClick={() => go(page + 1)} />
+              {origin && origin <= count && page !== origin ?
+                <button type="button" className="viewer-toggle on" onClick={() => go(origin)}>Back to result</button> : null}
+            </nav>
+          ) : null}
+        </div>
+        {(text || evidence) && showText ? (
+          <aside key={page} className="viewer-text" aria-label="The text of the document">
+            {evidence && (!origin || page === origin) ? (
+              <section className="viewer-evidence">
+                <h2>Text Haven read{mark && url && !failed ? " · Highlighted" : ""}</h2>
+                <p>{evidence}</p>
+                <small>Check the reading against the original.</small>
+              </section>
+            ) : null}
+            {text ? <>
+              <h2>{aligned && count > 1 ? `Text on page ${page}` : "Document text"}</h2>
+              <p className="viewer-text-body">{readable || "No text was read on this page."}</p>
+            </> : null}
+          </aside>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function OpenPdf({ message, onOpen }: { message: string; onOpen: (value: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
+  return (
+    <form className="viewer-password" autoComplete="off" onSubmit={(e) => {
+      e.preventDefault();
+      if (input.current?.value) onOpen(input.current.value);
+    }}>
+      <strong>Open the original PDF</strong>
+      <span role="status">{message}</span>
+      <input ref={input} type="password" autoComplete="off" required maxLength={1024} aria-label="PDF password" />
+      <Button type="submit" variant="secondary">Open PDF</Button>
+      <small>Haven forgets this password when you close the viewer.</small>
+    </form>
+  );
+}
+
+function PageImage({ src, alt, transform, filter, box, onFailure }: {
+  src: string; alt: string; transform: string; filter: string; box: Box | null; onFailure: () => void;
+}) {
+  const [aspect, setAspect] = useState<number>();
+  return (
+    <div className="viewer-image" style={{ transform, width: aspect ? `min(92cqw, ${92 * aspect}cqh)` : 0 }}>
+      <img src={src} alt={alt} draggable={false} onError={onFailure} style={{ filter }}
+        onLoad={({ currentTarget: el }) => setAspect(el.naturalWidth / el.naturalHeight)} />
+      {box && aspect ? <span className="viewer-mark" aria-hidden="true"
+        style={{ left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${box[2] * 100}%`, height: `${box[3] * 100}%` }} /> : null}
+    </div>
+  );
+}

@@ -72,7 +72,7 @@ async def test_the_box_lands_on_the_value_in_the_upright_preview(vault, tmp_path
     # and the pixels under the box are the printed value (dark), not empty page
     crop = preview.convert("L").crop((int(x * preview.width), int(y * preview.height),
                                       int((x + w) * preview.width), int((y + h) * preview.height)))
-    assert min(crop.getdata()) < 100
+    assert crop.getextrema()[0] < 100
 
 
 # The first pass's text of web's photo turned 90° (pixels turned, no EXIF), read sideways:

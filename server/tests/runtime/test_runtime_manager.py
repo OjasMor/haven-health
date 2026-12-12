@@ -847,3 +847,29 @@ async def test_fake_client_accepts_thinking_budget():
     [c async for c in fake.stream(USER, thinking_budget=128)]
     await fake.chat(USER, thinking=False, thinking_budget=512)
     assert [c["thinking_budget"] for c in fake.calls] == [512, 128, None]
+
+
+async def test_local_health_and_private_prompts_ignore_environment_proxies(haven_home, vault, xl, fake_llama, monkeypatch):
+    # Even configuration from a developer shell must not send a bearer token
+    # or health information to a proxy. The trap only counts connections.
+    contacts = []
+
+    async def trap(reader, writer):
+        contacts.append(True)
+        writer.close()
+        await writer.wait_closed()
+
+    async with await asyncio.start_server(trap, "127.0.0.1", 0) as proxy:
+        address = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.setenv(var, address)
+        for var in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(var, raising=False)
+        m = make(haven_home, vault, startup_timeout=4)
+        try:
+            client = await m.ensure_loaded("doctor")
+            reply = await client.chat(USER)
+            assert "Hello" in reply.content
+        finally:
+            await m.aclose()
+            assert contacts == []

@@ -17,7 +17,7 @@ export type Flag = "low" | "high" | "critical_low" | "critical_high" | "normal" 
 export type ModelRole = "doctor" | "clerk" | "specialist";
 export type ModelState = "missing" | "downloading" | "ready" | "loading" | "loaded" | "error";
 export type Care = "now" | "today" | "this_week" | "routine" | "self_care";
-export type AnswerKind = "symptom" | "result" | "general";
+export type AnswerKind = "symptom" | "result" | "general" | "medicine_check";
 export type Appearance = "system" | "light" | "dark";
 export type Units = "us" | "metric";
 export type ImportNeeds = "member" | "password" | "review";
@@ -37,6 +37,7 @@ export interface ErrorBody {
 
 export interface VaultInfo {
   encrypted: boolean;
+  key_store?: string | null;
   filevault: boolean | null;
   path?: string | null;
 }
@@ -65,6 +66,7 @@ export interface ModelStatus {
 }
 
 export interface Status {
+  sample?: boolean;
   app: string;
   version: string;
   consent_accepted: boolean;
@@ -96,6 +98,7 @@ export interface Settings {
   appearance: Appearance;
   second_look: boolean;
   keep_loaded_minutes: number;
+  profile_lock_minutes: number;
   /** Main-model quality level (catalogue id); null = automatic by memory. */
   doctor_model: string | null;
   /** How values are shown; stored values keep their original unit. */
@@ -256,6 +259,16 @@ export interface RecordPage {
 
 export interface LabPoint {
   date: string;
+  ref_low?: number | null;
+  ref_high?: number | null;
+  ref_text?: string | null;
+  range_source?: "record" | "guide" | null;
+  original_unit?: string | null;
+  original_value?: number | null;
+  provider?: string | null;
+  source?: HealthRecord["source"] | null;
+  test_code?: string | null;
+  revision?: "amended" | "corrected" | "unknown" | null;
   value: number | null;
   /** Second value of a pair: diastolic for blood pressure. */
   value2?: number | null;
@@ -267,7 +280,73 @@ export interface LabPoint {
   text?: string | null;
 }
 
+export interface LabReportRequest {
+  record_ids: string[];
+  include_name: boolean;
+  include_provider: boolean;
+}
+
+export interface ReportReading {
+  title: string;
+  date: string | null;
+  value: string;
+  unit: string | null;
+  reference: string | null;
+  flag: Flag | null;
+  provider: string | null;
+  loinc: string | null;
+  revision?: LabPoint["revision"];
+}
+
+export interface LabReport {
+  name: string | null;
+  readings: ReportReading[];
+  csv: string;
+  fhir: string;
+}
+
+export interface LabGuide {
+  reference_id: string;
+  title: string;
+  insight: string;
+  question: string;
+  related: string[];
+}
+
+export interface LabEntryRequest {
+  table: string;
+  date?: string | null;
+  provider?: string | null;
+  keep?: number[];
+}
+
+export interface EnteredLab {
+  title: string;
+  display_name: string;
+  date: string | null;
+  value: string;
+  unit: string | null;
+  reference: string | null;
+  provider: string | null;
+  loinc: string | null;
+  flag: Flag | null;
+  note: string | null;
+  duplicate: boolean;
+}
+
+export interface LabTopic {
+  key: string;
+  title: string;
+  what: string;
+  codes: string[];
+  aliases: string[];
+  guide: LabGuide | null;
+}
+
 export interface LabSeries {
+  guide?: LabGuide | null;
+  what?: string | null;
+  search_terms?: string[];
   key: string;
   /** The display name. */
   title: string;
@@ -319,13 +398,14 @@ export interface BriefStatus {
 
 export interface VisitCreate {
   member_id: string;
+  questions?: string[];
   title: string;
   clinician?: string | null;
   visit_date?: string | null;
   reason?: string | null;
 }
 
-export type VisitPatch = Partial<
+export type VisitPatch = { add_questions?: string[] } & Partial<
   Pick<Visit, "title" | "clinician" | "visit_date" | "reason" | "brief_md" | "after_notes" | "questions">
 >;
 
@@ -577,6 +657,7 @@ export interface Emergency {
 }
 
 export interface SecondLook {
+  reviewer?: string | null;
   verdict: "ok" | "recheck";
   note?: string | null;
 }
@@ -605,6 +686,7 @@ export interface Message {
   sources: SourceRef[];
   second_look?: SecondLook | null;
   model?: string | null;
+  answered_for?: string | null;
   /** Imports started with this question, for the "Added … to …'s records" chip. */
   import_ids: string[];
   created_at: string;
@@ -617,6 +699,7 @@ export interface ConversationDetail {
 
 export interface MessageCreate {
   content: string;
+  lab_ids?: string[];
   attachments?: string[];
   member_id?: string | null;
   /** Imports started with this question; unknown ids are ignored. */
@@ -645,7 +728,7 @@ export type AskEvent =
   | { event: "token"; data: { text: string } }
   | { event: "summary"; data: AnswerCard }
   | { event: "second_look"; data: SecondLook }
-  | { event: "done"; data: { message_id: string | null } }
+  | { event: "done"; data: { message_id: string | null; model?: string | null } }
   | { event: "error"; data: { message: string; code?: string | null } };
 
 export type ImportEvent = { event: "import"; data: Import };

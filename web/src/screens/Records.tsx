@@ -1,6 +1,6 @@
 // Records: the lifelong timeline by month, with search, filters, and the original documents.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ApiError } from "../api/client";
 import { LoadError } from "../components/Locked";
 import type { HealthRecord, RecordKind, RecordPage } from "../api/types";
@@ -137,36 +137,20 @@ function RecordItem({ r, showWho, onOpenFile, quiet }: { r: HealthRecord; showWh
 }
 
 export function Records({ route }: { route: Route }) {
-  const { members, openPanel, memberById } = useApp();
+  // Switching profiles must also discard the old search text and open document.
+  return <RecordTimeline key={route.query.get("member")} route={route} />;
+}
+
+function RecordTimeline({ route }: { route: Route }) {
+  const { members, openPanel } = useApp();
   const memberId = route.query.get("member");
   const filterIdx = Number(route.query.get("f") ?? 0) || 0;
   const [q, setQ] = useState(route.query.get("q") ?? "");
   const dq = useDebounced(q, 250);
-  const [pages, setPages] = useState<RecordPage[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [tick, setTick] = useState(0);
-  const [file, setFile] = useState<HealthRecord | null>(null);
-  const filter = FILTERS[filterIdx] ?? FILTERS[0]!;
-  // "Everything" leaves out daily measurements, except when searching (QA: "188" found nothing).
-  const kinds = dq.trim() && filterIdx === 0 ? [...filter.kinds, "vital" as RecordKind] : filter.kinds;
-
   const setParam = (patch: { [k: string]: string | null }) => {
     const cur = Object.fromEntries(route.query.entries());
-    navigate("/records", { ...cur, ...patch }, true);
+    navigate("/records", { ...cur, q: null, ...patch }, true);
   };
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setLoading(true);
-    setError(null);
-    api
-      .records({ member_id: memberId, kind: kinds, q: dq, limit: 60 }, ctrl.signal)
-      .then((p) => setPages([p]))
-      .catch((e) => !ctrl.signal.aborted && setError(toApiError(e)))
-      .finally(() => !ctrl.signal.aborted && setLoading(false));
-    return () => ctrl.abort();
-  }, [memberId, filterIdx, dq, tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ?open=<record id> opens it in the side panel.
   const openId = route.query.get("open");
@@ -176,29 +160,6 @@ export function Records({ route }: { route: Route }) {
       setParam({ open: null });
     }
   }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const more = async () => {
-    const last = pages[pages.length - 1];
-    if (!last?.next_cursor) return;
-    try {
-      const p = await api.records({ member_id: memberId, kind: kinds, q: dq, limit: 60, cursor: last.next_cursor });
-      setPages((ps) => [...ps, p]);
-    } catch (e) {
-      setError(toApiError(e));
-    }
-  };
-
-  const items = useMemo(() => pages.flatMap((p) => p.items), [pages]);
-  const months = useMemo(() => {
-    const map = new Map<string, HealthRecord[]>();
-    for (const r of items) {
-      const k = (r.occurred_at ?? "").slice(0, 7) || "Undated";
-      map.set(k, [...(map.get(k) ?? []), r]);
-    }
-    return [...map.entries()];
-  }, [items]);
-  const hasMore = !!pages[pages.length - 1]?.next_cursor;
-  const who = memberById(memberId);
 
   return (
     <div className="page">
@@ -222,13 +183,84 @@ export function Records({ route }: { route: Route }) {
         </div>
       </div>
 
+      <RecordList
+        key={JSON.stringify([memberId, dq, filterIdx])}
+        memberId={memberId}
+        filterIdx={filterIdx}
+        dq={dq}
+        clear={() => { setQ(""); setParam({ f: null }); }}
+      />
+    </div>
+  );
+}
+
+// Each search owns its cursor and requests, including late replies to “Show older”.
+function RecordList({ memberId, filterIdx, dq, clear }: {
+  memberId: string | null;
+  filterIdx: number;
+  dq: string;
+  clear: () => void;
+}) {
+  const { memberById } = useApp();
+  const requests = useRef<AbortController | null>(null);
+  const [pages, setPages] = useState<RecordPage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [tick, setTick] = useState(0);
+  const [file, setFile] = useState<HealthRecord | null>(null);
+  const filter = FILTERS[filterIdx] ?? FILTERS[0]!;
+  // "Everything" leaves out daily measurements, except when searching (QA: "188" found nothing).
+  const kinds = dq.trim() && filterIdx === 0 ? [...filter.kinds, "vital" as RecordKind] : filter.kinds;
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    requests.current = ctrl;
+    setLoading(true);
+    setError(null);
+    api
+      .records({ member_id: memberId, kind: kinds, q: dq, limit: 60 }, ctrl.signal)
+      .then((p) => !ctrl.signal.aborted && setPages([p]))
+      .catch((e) => !ctrl.signal.aborted && setError(toApiError(e)))
+      .finally(() => !ctrl.signal.aborted && setLoading(false));
+    return () => ctrl.abort();
+  }, [memberId, filterIdx, dq, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const more = async () => {
+    const last = pages[pages.length - 1];
+    const signal = requests.current?.signal;
+    if (loading || !signal || signal.aborted || !last?.next_cursor) return;
+    setLoading(true);
+    try {
+      const p = await api.records({ member_id: memberId, kind: kinds, q: dq, limit: 60, cursor: last.next_cursor }, signal);
+      if (!signal.aborted) setPages((ps) => [...ps, p]);
+    } catch (e) {
+      if (!signal.aborted) setError(toApiError(e));
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  };
+
+  const items = useMemo(() => pages.flatMap((p) => p.items), [pages]);
+  const months = useMemo(() => {
+    const map = new Map<string, HealthRecord[]>();
+    for (const r of items) {
+      const k = (r.occurred_at ?? "").slice(0, 7) || "Undated";
+      map.set(k, [...(map.get(k) ?? []), r]);
+    }
+    return [...map.entries()];
+  }, [items]);
+  const hasMore = !!pages[pages.length - 1]?.next_cursor;
+  const who = memberById(memberId);
+
+  return (
+    <>
       {loading && !items.length ? (
         <Loading>Opening the records…</Loading>
       ) : error ? (
         <LoadError error={error} memberId={memberId} onRetry={() => setTick((t) => t + 1)} />
       ) : items.length === 0 ? (
         dq || filterIdx ? (
-          <EmptyState icon="search" title="Nothing matches" action={<Button onClick={() => { setQ(""); setParam({ f: null }); }}>Clear the search</Button>}>
+          <EmptyState icon="search" title="Nothing matches" action={<Button onClick={clear}>Clear the search</Button>}>
             <p>Try fewer words, or look in everything.</p>
           </EmptyState>
         ) : (
@@ -259,12 +291,12 @@ export function Records({ route }: { route: Route }) {
           ))}
           {hasMore ? (
             <div className="tl-more">
-              <Button onClick={more}>Show older records</Button>
+              <Button onClick={more} disabled={loading}>{loading ? "Loading…" : "Show older records"}</Button>
             </div>
           ) : null}
         </div>
       )}
       {file ? <DocumentViewer fileId={file.file_id!} name={file.title} note={possibleLine(file.detail)} record={file} onClose={() => setFile(null)} /> : null}
-    </div>
+    </>
   );
 }

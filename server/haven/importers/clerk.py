@@ -245,17 +245,13 @@ def page_pictures(data: bytes, mime: str | None, rotate: int = 0) -> list[bytes]
     from PIL import Image, ImageOps
 
     out: list[Image.Image] = []
-    if data[:5] == b"%PDF-":
-        import pypdfium2 as pdfium
+    if b"%PDF-" in data[:1024] and not (mime or "").startswith("image/"):
+        from haven.importers.pdf_pages import document
 
-        doc = pdfium.PdfDocument(data)
-        try:
-            for i in range(min(len(doc), MAX_PAGES)):
-                page = doc[i]
-                side = max(page.get_width(), page.get_height()) or 792
-                out.append(page.render(scale=min(IMAGE_SIDE / side, 3.0)).to_pil())
-        finally:
-            doc.close()
+        with document(data) as doc:
+            for i in range(min(doc.count, MAX_PAGES)):
+                image, _ = doc.render(i, max_side=IMAGE_SIDE)
+                out.append(image)
     else:
         try:
             img = Image.open(io.BytesIO(data))
@@ -888,6 +884,12 @@ async def read_document(ctx: JobContext, client: ModelClient) -> bool:
                 flag(d, "Haven thinks this medicine was stopped. Check the page.")
             elif d.kind == "medication" and (d.detail or {}).get("as_needed"):
                 flag(d, "Haven thinks this medicine is taken only when needed. Check the page.")
+
+    if picture:
+        # Picture answers map one-to-one to rendered pages. Text answers come
+        # from chunks which can span pages, so never use a chunk as a page.
+        for draft, page, _ in looks:
+            draft.detail = {**(draft.detail or {}), "source_page": page + 1}
 
     # The second look: the model reads the page again against what was taken from it.
     import time

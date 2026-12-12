@@ -13,6 +13,50 @@ func check(_ ok: Bool, _ name: String, line: Int = #line) {
 
 let origin = ServerOrigin(host: "127.0.0.1", port: 51234)
 
+// A folder selection grants no access to nested, linked or replaced files.
+do {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("haven-folder-\(UUID().uuidString)")
+    let chosen = tmp.appendingPathComponent("Inbox")
+    try fm.createDirectory(at: chosen, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+    let local = chosen.appendingPathComponent("report.CSV")
+    let outside = tmp.appendingPathComponent("private.csv")
+    let hidden = chosen.appendingPathComponent(".ignore.csv")
+    let bytes = Data("Test,Result\nFerritin,24".utf8)
+    try bytes.write(to: outside)
+    try bytes.write(to: hidden)
+    try bytes.write(to: chosen.appendingPathComponent("ignore.plist"))
+    try fm.createDirectory(at: chosen.appendingPathComponent("subfolder.pdf"), withIntermediateDirectories: false)
+    try fm.createSymbolicLink(at: chosen.appendingPathComponent("soft.csv"), withDestinationURL: outside)
+    try fm.linkItem(at: outside, to: chosen.appendingPathComponent("hard.csv"))
+    let folder = try ReportFolder(chosen)
+    check(try folder.entries().isEmpty, "inbox: skips hidden, unsupported, nested and linked files")
+    try bytes.write(to: local)
+    let listed = try folder.entries()
+    check(listed.map(\.name) == ["report.CSV"], "inbox: finds newly arrived file")
+    if let item = listed.first {
+        check(try folder.read(item) == bytes, "inbox: selected bytes are preserved")
+        try Data("different".utf8).write(to: local)
+        check((try? folder.read(item)) == nil, "inbox: a changed file needs another selection")
+        try fm.removeItem(at: local)
+        try fm.createSymbolicLink(at: local, withDestinationURL: outside)
+        check((try? folder.read(item)) == nil, "inbox: a replacement symlink isn't opened")
+    }
+    for name in ["../escape.pdf", "x\r\n.txt", "bad\".pdf", "a\u{202e}x.txt", "b\\c.json", ".DS_Store.pdf"] {
+        check(!ReportFolder.supported(name), "inbox: refuses unsafe display and multipart names")
+    }
+    try fm.moveItem(at: chosen, to: tmp.appendingPathComponent("Old"))
+    try fm.createDirectory(at: chosen, withIntermediateDirectories: false)
+    check((try? folder.entries()) == nil, "inbox: refuses replaced directory")
+    let req = NonceClient.reportRequest(origin: origin, token: "tok", memberId: "ID", filename: "a.csv", file: bytes)
+    check(req?.url?.path == "/api/imports" && req?.httpBody?.range(of: bytes) != nil, "inbox: uploads bytes on loopback")
+    check(NonceClient.reportRequest(origin: origin, token: "tok", memberId: "../", filename: "a.csv", file: bytes) == nil,
+          "inbox: refuses unsafe profile")
+} catch {
+    check(false, "inbox fixture \(error)")
+}
+
 // HAVEN_READY parsing
 let ready = parseReadyLine("HAVEN_READY http://127.0.0.1:51234/?token=abcDEF123_-")
 check(ready?.origin == origin && ready?.token == "abcDEF123_-", "ready line parsed")
@@ -60,6 +104,18 @@ check(ExternalLinks.check("HTTPS://OPENFONTLICENSE.ORG") != nil, "links: case-in
 check(ExternalLinks.check("https://openfontlicense.org/../evil") == nil, "links: extra path refused")
 check(ExternalLinks.check("https://openfontlicense.org.evil.example") == nil, "links: look-alike refused")
 check(ExternalLinks.check("https://user@openfontlicense.org") == nil, "links: credentials refused")
+check(ExternalLinks.check("https://www.nhs.uk/symptoms/fever-in-children/") != nil, "links: fever reference")
+check(ExternalLinks.check("https://www.nhs.uk/pregnancy/common-symptoms/vomiting-and-morning-sickness/") != nil, "links: pregnancy nausea reference")
+check(ExternalLinks.check("https://www.cdc.gov/hearher/maternal-warning-signs/index.html") != nil, "links: maternal warning signs")
+check(ExternalLinks.check("https://www.cdc.gov/hearher/maternal-warning-signs/index.html?name=1") == nil, "links: no query on CDC guide")
+check(ExternalLinks.check("https://www.cdc.gov/") == nil, "links: CDC landing page outside scope")
+check(ExternalLinks.check("https://www.niddk.nih.gov/health-information/kidney-disease/keeping-kidneys-safe") != nil, "links: NSAIDs and kidneys source")
+check(ExternalLinks.check("https://www.niddk.nih.gov/health-information/kidney-disease/other") == nil, "links: only selected NIDDK guide")
+check(ExternalLinks.check("https://sps.nhs.uk/articles/advising-on-missed-or-delayed-doses-of-medicines/") != nil, "links: missed doses source")
+check(ExternalLinks.check("https://sps.nhs.uk/articles/other/") == nil, "links: only the selected missed-dose guide")
+check(ExternalLinks.check("https://www.nhs.uk/conditions/oedema/") != nil, "links: leg swelling reference")
+check(ExternalLinks.check("https://www.nhs.uk/conditions/oedema/?x=1") == nil, "links: unexpected query refused")
+check(ExternalLinks.check("https://www.nhs.uk/elsewhere/") == nil, "links: only the exact NHS guide")
 check(ExternalLinks.check("https://medlineplus.gov/cholesterol.html") != nil, "links: MedlinePlus page")
 check(ExternalLinks.check("https://dailymed.nlm.nih.gov/dailymed/lookup.cfm?setid=abc-123") != nil, "links: DailyMed label with query")
 check(ExternalLinks.check("http://medlineplus.gov/x.html") == nil, "links: MedlinePlus over http refused")
@@ -102,6 +158,10 @@ check(launch([:], ["launcher": "relative/haven"], ["relative/haven"]) == .failur
       "launch: relative launcher refused")
 check(launch(["HAVEN_DEV_SERVER_CMD": "make serve"], conf).map(\.argv) == .success(["/bin/sh", "-c", "make serve"]),
       "launch: dev command first")
+check(resolveLaunch(env: ["HAVEN_DEV_SERVER_CMD": "make serve"], conf: conf, home: "/home",
+                    isExecutable: { exes.contains($0) }, parentPid: 4242, sample: true).map(\.argv) ==
+      .success(["/Apps/Haven/bin/haven", "demo", "--parent-pid", "4242"]),
+      "launch: sample always uses the isolated launcher without installed models")
 check((try? launch([:], conf).get().argv.contains { $0.hasSuffix("/uv") || $0 == "uv" }) == false, "launch: no uv anywhere")
 
 // Drops
@@ -120,6 +180,12 @@ check(serverEnvironment(base: ["HAVEN_DOCREAD": "/dev/x"], home: "/h", shellSecr
 check(serverEnvironment(base: [:], home: "/h", shellSecret: "S")["HAVEN_DOCREAD"] == nil, "env: no helper, no variable")
 
 // Nonce request shape
+let lockRequest = NonceClient.lockProfilesRequest(origin: origin, token: "T")
+check(lockRequest?.url?.absoluteString == "http://127.0.0.1:51234/api/profile-session"
+      && lockRequest?.httpMethod == "POST"
+      && lockRequest?.value(forHTTPHeaderField: "X-Haven-Token") == "T", "sleep: authenticated local session")
+let lockBody = lockRequest?.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+check(lockBody == ["action": "lock"], "sleep: lock without sending any identifiers")
 let req = NonceClient.request(origin: origin, token: "T", shellSecret: "S", memberId: "01ABC")
 check(req?.url?.absoluteString == "http://127.0.0.1:51234/api/members/01ABC/lock/reset-nonce", "nonce: URL")
 check(req?.httpMethod == "POST" && req?.value(forHTTPHeaderField: "X-Haven-Shell") == "S"

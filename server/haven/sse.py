@@ -18,13 +18,13 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from haven.contracts import SSEEvent
+from haven.contracts import SSEEvent, Vault
 from haven.errors import HavenError
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,8 @@ def encode_event(ev: SSEEvent) -> bytes:
 
 
 async def _frames(
-    events: AsyncIterator[SSEEvent | tuple[str, Any]], keepalive: float
+    events: AsyncIterator[SSEEvent | tuple[str, Any]], keepalive: float,
+    access: Callable[[], bool] | None = None,
 ) -> AsyncIterator[bytes]:
     it = aiter(events)
     pending: asyncio.Task | None = None
@@ -86,6 +87,12 @@ async def _frames(
                 log.exception("SSE producer failed")
                 yield encode(ERROR, {"message": GENERIC_ERROR})
                 return
+            # A model can continue producing tokens after someone closes a
+            # profile. The emergency warning itself must always get through.
+            event_name = ev.event if isinstance(ev, SSEEvent) else ev[0]
+            if access and event_name != EMERGENCY and not access():
+                yield encode(ERROR, {"code": "locked", "message": "A profile locked. Unlock it to continue."})
+                return
             if isinstance(ev, SSEEvent):
                 yield encode_event(ev)
             else:
@@ -103,9 +110,17 @@ async def _frames(
 
 
 def sse_response(
-    events: AsyncIterator[SSEEvent | tuple[str, Any]], *, keepalive: float = 15.0
+    events: AsyncIterator[SSEEvent | tuple[str, Any]], *, keepalive: float = 15.0,
+    vault: Vault | None = None,
 ) -> StreamingResponse:
     """Wrap an async iterator of ``SSEEvent`` (or ``(name, data)`` pairs) as a response."""
+    access = None
+    if vault is not None:
+        generation = vault.profile_session().generation
+
+        def access() -> bool:
+            return generation == vault.profile_session().generation
+
     return StreamingResponse(
-        _frames(events, keepalive), media_type="text/event-stream", headers=SSE_HEADERS
+        _frames(events, keepalive, access), media_type="text/event-stream", headers=SSE_HEADERS
     )

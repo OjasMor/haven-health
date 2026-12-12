@@ -204,7 +204,7 @@ class _ToolAccumulator:
             p = self.parts[idx]
             args = parse_arguments(p["arguments"])
             if args is None or not p["name"]:
-                log.warning("dropping a tool call with unreadable arguments: %r", p)
+                log.warning("dropping a tool call with unreadable arguments")
                 continue
             calls.append(ToolCall(id=p["id"] or f"call_{idx}", name=p["name"], arguments=args))
         self.parts.clear()
@@ -215,14 +215,22 @@ async def stream_completion(
     http: httpx.AsyncClient, proc: LlamaProcess, body: dict[str, Any]
 ) -> AsyncIterator[StreamChunk]:
     """POST one streaming completion and turn the SSE into StreamChunks."""
+    # In this GGUF, token 100 is <|channel>. Some llama.cpp builds
+    # still start a hidden channel with reasoning_effort=none (including
+    # for constrained JSON). A long hidden preface can eat the triage
+    # timeout. Limit this workaround to the exact tested vocabulary.
+    if proc.spec.id == "medgemma-2-e4b-q4_k_m" and body.get("reasoning_effort") == "none":
+        body = {**body, "logit_bias": [[100, False]]}
     url = f"{proc.base_url}/v1/chat/completions"
     tools = _ToolAccumulator()
     finish: str | None = None
     usage: Usage | None = None
+    ended = False
     async with http.stream("POST", url, json=body, headers=proc.headers) as resp:
         if resp.status_code != 200:
             detail = (await resp.aread()).decode("utf-8", "replace")
-            log.warning("llama-server %s: %s", resp.status_code, detail[:500])
+            # A server error can echo chart text. Never copy it into the log.
+            log.warning("llama-server returned HTTP %s", resp.status_code)
             if resp.status_code == 400 and "context" in detail.lower():
                 raise BadRequest(TOO_LONG, code="too_long")
             raise ModelUnavailable(GONE)
@@ -231,14 +239,19 @@ async def stream_completion(
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                ended = True
                 break
             try:
                 obj = json.loads(data)
             except json.JSONDecodeError:
-                continue
+                # A lost word (for example a negation) can reverse the
+                # meaning of an answer. Never join text over a missing frame.
+                raise ModelUnavailable(GONE, code="incomplete") from None
+            if not isinstance(obj, dict):
+                raise ModelUnavailable(GONE, code="incomplete")
             if "error" in obj:
                 msg = str(obj["error"])
-                log.warning("llama-server stream error: %s", msg[:500])
+                log.warning("llama-server stream error")
                 raise BadRequest(TOO_LONG, code="too_long") if "context" in msg.lower() \
                     else ModelUnavailable(GONE)
             if obj.get("usage"):
@@ -257,11 +270,11 @@ async def stream_completion(
                     tools.add(tc)
                 if choice.get("finish_reason"):
                     finish = choice["finish_reason"]
-                    for call in tools.drain():
-                        yield StreamChunk(kind="tool_call", tool_call=call)
+    if not ended and not finish:
+        raise ModelUnavailable(GONE, code="incomplete")
     for call in tools.drain():
         yield StreamChunk(kind="tool_call", tool_call=call)
-    yield StreamChunk(kind="done", finish_reason=finish, usage=usage)
+    yield StreamChunk(kind="done", finish_reason=finish, usage=usage, model=proc.spec.id)
 
 
 # ---------------------------------------------------------------- the client
@@ -309,7 +322,9 @@ class LlamaClient:
             for attempt in range(2):
                 proc = lease.process
                 try:
-                    async with httpx.AsyncClient(timeout=TIMEOUT) as http:
+                    # Keep prompts, images and the launch token on the
+                    # loopback connection even if HTTP_PROXY is configured.
+                    async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as http:
                         async for chunk in stream_completion(http, proc, body):
                             yielded = True
                             yield chunk
@@ -320,8 +335,8 @@ class LlamaClient:
                         with contextlib.suppress(TimeoutError):
                             await asyncio.wait_for(proc.wait(), 2.0)
                     if yielded or attempt == 1 or proc.alive:
-                        log.warning("request to %s failed: %r", proc.spec.id, exc)
-                        raise ModelUnavailable(GONE) from exc
+                        log.warning("request to %s failed (%s)", proc.spec.id, type(exc).__name__)
+                        raise ModelUnavailable(GONE, code="incomplete" if yielded else None) from exc
                     # The server died before answering: restart it (once) and retry.
                     await lease.recover()
 
@@ -393,7 +408,7 @@ class LlamaClient:
                 elif chunk.kind == "done":
                     finish = chunk.finish_reason
                     usage = chunk.usage or usage
-                    model_id = self.model_id
+                    model_id = chunk.model or self.model_id
         finally:
             await stream.aclose()
         return ChatResult(

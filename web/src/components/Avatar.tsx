@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 
 export function Avatar({ member, size = 40, ring }: { member: Pick<Member, "name" | "color" | "photo_file_id" | "locked" | "unlocked">; size?: number; ring?: boolean }) {
   const [broken, setBroken] = useState(false);
-  const photo = member.photo_file_id && !broken ? fileUrl(member.photo_file_id) : null;
+  const photo = member.photo_file_id && !isLockedNow(member) && !broken ? fileUrl(member.photo_file_id) : null;
   return (
     <span
       className={`avatar${ring ? " avatar-ring" : ""}`}
@@ -75,14 +75,14 @@ export function AvatarRow({
             className={`avatar-choice${on ? " on" : ""}`}
             onClick={() => onChange(m.id)}
           >
-            <Avatar member={m} size={52} ring={on} />
+            <Avatar member={m} size={38} ring={on} />
             <span className="avatar-choice-name">{m.relation?.toLowerCase() === "me" ? "You" : firstName(m.name)}</span>
           </button>
         );
       })}
       {onAdd ? (
         <button type="button" className="avatar-choice avatar-add" onClick={onAdd}>
-          <span className="avatar avatar-add-circle" style={{ width: 52, height: 52 }}>
+          <span className="avatar avatar-add-circle" style={{ width: 38, height: 38 }}>
             <Icon name="plus" size={20} />
           </span>
           <span className="avatar-choice-name">Add</span>
