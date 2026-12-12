@@ -3,6 +3,7 @@ import os
 import secrets
 import subprocess
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
@@ -14,26 +15,34 @@ from haven.db.testing import accept_consent, temp_vault
 from haven.testing import FakeModelManager
 
 
-def run_ui(app, script):
+@contextmanager
+def running(app, label="REVIEW"):
     with _bind(0) as sock:
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:
-            subprocess.run(
-                ["node", script], cwd=Path(__file__).parent, check=True, timeout=180,
-                env={**os.environ, "REVIEW_PORT": str(sock.getsockname()[1]), "REVIEW_TOKEN": app.state.services.token},
-            )
+            yield {label + "_PORT": str(sock.getsockname()[1]), label + "_TOKEN": app.state.services.token}
         finally:
             server.should_exit = True
             thread.join(timeout=10)
 
 
+def run_ui(app, script, **extra):
+    with running(app) as env:
+        subprocess.run(
+            ["node", script], cwd=Path(__file__).parent, check=True, timeout=180,
+            env={**os.environ, **env, **extra},
+        )
+
+
 def main():
     from haven.sample import sample_app
 
-    with sample_app() as app:
-        run_ui(app, "sample.mjs")
+    with sample_app() as app, temp_vault(encrypted=True) as empty:
+        other = create_app(empty.home, vault=empty, model_manager=FakeModelManager(), specialists=[])
+        with running(other, "NEIGHBOR") as env:
+            run_ui(app, "sample.mjs", **env)
     with temp_vault() as vault:
         os.environ["HAVEN_HOME"] = str(vault.home)
         accept_consent(vault)

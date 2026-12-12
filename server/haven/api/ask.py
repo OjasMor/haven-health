@@ -12,7 +12,7 @@ from haven.contracts import (
     Conversation,
     ConversationCreate,
     ConversationDetail,
-    Emergency,
+    QuestionScreen,
     ExplainRequest,
     MessageCreate,
     Reference,
@@ -104,8 +104,8 @@ async def send_message(conversation_id: str, body: MessageCreate, request: Reque
     return sse_response(with_imports(), vault=v)
 
 
-@router.post("/ask/screen", response_model=Emergency | None)
-def screen_before_wait(body: MessageCreate, request: Request) -> Emergency | None:
+@router.post("/ask/screen", response_model=QuestionScreen)
+def screen_before_wait(body: MessageCreate, request: Request) -> QuestionScreen:
     """Screen a question before the interface waits for an attached page to finish reading."""
     return brain(request).screen_before_wait(body.content, body.member_id, keep_member=body.keep_member)
 

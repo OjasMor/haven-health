@@ -165,6 +165,7 @@ describe("asking with a file still being read (live pass)", () => {
     const s = controllable();
     const sent: unknown[] = [];
     fakeServer([elena], (c) => {
+      if (c.path === "/api/ask/screen") return Response.json({ emergency: null, confirm_profile: false });
       if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1", member_id: null, title: null, created_at: "", updated_at: "" }, { status: 201 });
       if (c.method === "POST" && c.path.includes("/messages")) return sent.push(c.body), new Response(s.stream, { headers: { "Content-Type": "text/event-stream" } });
       if (c.path === "/api/imports/i1") return Response.json({ id: "i1", status: "reading", progress: 0.9, message: "Reading the picture carefully… about half a minute.", counts: {}, already_had: {}, source: "pdf", created_at: "" });
@@ -190,6 +191,7 @@ describe("Ask again", () => {
     const live = [controllable(), controllable()];
     const sent: Record<string, unknown>[] = [];
     fakeServer([elena], (c) => {
+      if (c.path === "/api/ask/screen") return Response.json({ emergency: null, confirm_profile: false });
       if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1", member_id: null, title: null, created_at: "", updated_at: "" }, { status: 201 });
       if (c.method === "POST" && c.path.includes("/messages")) {
         sent.push(c.body as Record<string, unknown>);
@@ -238,9 +240,9 @@ describe("New conversation", () => {
 it("screens an emergency before waiting for an attached report", async () => {
   const s = controllable();
   const calls = fakeServer([elena], (c) => {
-    if (c.path === "/api/ask/screen") return Response.json({
+    if (c.path === "/api/ask/screen") return Response.json({ emergency: {
       level: "emergency", headline: "Get help now.", call: "911", steps: ["Call 911 now."], rule: "breathing",
-    });
+    }, confirm_profile: false });
     if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1" });
     if (c.path.endsWith("/messages")) return new Response(s.stream, { headers: { "Content-Type": "text/event-stream" } });
     if (c.path === "/api/imports/i1") return Response.json({ id: "i1", status: "reading", source: "pdf" });
@@ -267,7 +269,7 @@ it("never sends an instruction embedded in a pasted link", async () => {
 it("screens the question before storing any draft attachment, then uses the stored IDs", async () => {
   const s = controllable();
   const calls = fakeServer([elena], (c) => {
-    if (c.path === "/api/ask/screen") return Response.json(null);
+    if (c.path === "/api/ask/screen") return Response.json({ emergency: null, confirm_profile: false });
     if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1" });
     if (c.path === "/api/imports") return Response.json([{ id: "i2", status: "done" }]);
     if (c.path === "/api/imports/i2") return Response.json({ id: "i2", status: "done" });
@@ -288,4 +290,52 @@ it("screens the question before storing any draft attachment, then uses the stor
   expect(posts.at(-1)?.body).toMatchObject({ attachments: ["p1"], import_ids: ["i2"] });
   expect(el.querySelector(".turn-user-files img")?.getAttribute("src")).toBe("/api/files/p1");
   await s.end();
+});
+
+it("keeps the emergency visible and a mismatched report unsaved until its profile is confirmed", async () => {
+  const s = controllable();
+  const calls = fakeServer([elena, rosa], (c) => {
+    if (c.path === "/api/ask/screen") return Response.json({
+      emergency: { level: "emergency", headline: "Get help now.", call: "911", steps: ["Call 911 now."] },
+      confirm_profile: !(c.body as { keep_member?: boolean }).keep_member,
+    });
+    if (c.method === "POST" && c.path === "/api/conversations") return Response.json({ id: "c1" });
+    if (c.path === "/api/imports") return Response.json([{ id: "i3", status: "done" }]);
+    if (c.path.endsWith("/messages")) return new Response(s.stream, { headers: { "Content-Type": "text/event-stream" } });
+    if (c.path.startsWith("/api/conversations") || c.path.startsWith("/api/suggestions")) return Response.json([]);
+    return undefined;
+  });
+  const file = new File(["example"], "report.pdf", { type: "application/pdf" });
+  const { el } = await mount(<Ask route={question("Rosa can't breathe", [
+    { key: "k", kind: "record", draft: file, name: file.name, url: null, file_id: null, import_id: null, state: "ready", member: "your" },
+  ])} />);
+  expect(el.textContent).toContain("Get help now.");
+  expect(el.textContent).toContain("before saving");
+  expect(calls.filter(c => c.method === "POST").map(c => c.path)).toEqual(["/api/ask/screen"]);
+  const picker = el.querySelector<HTMLSelectElement>(".turn-profile select")!;
+  await act(async () => {
+    picker.value = rosa.id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click(button(el, "Use this profile"));
+  const posts = calls.filter(c => c.method === "POST");
+  expect(posts.map(c => c.path)).toEqual(["/api/ask/screen", "/api/ask/screen", "/api/conversations", "/api/imports", "/api/conversations/c1/messages"]);
+  expect(posts.at(-1)?.body).toMatchObject({ keep_member: true, member_id: rosa.id, import_ids: ["i3"] });
+  expect(el.querySelectorAll(".turn")).toHaveLength(1);
+  await s.end();
+});
+
+it("repeats an ambiguous question for the confirmed person with no extra chat bubble", async () => {
+  const sent: unknown[] = [];
+  const first = controllable(), again = controllable();
+  serve([elena, rosa], sent, [first, again]);
+  const { el } = await mount(<Ask route={question("How is my sister's blood pressure?")} />);
+  await first.send("error", { code: "choose_profile", message: "Choose one person for this question." });
+  await first.end();
+  await settle();
+  expect(el.textContent).toContain("Choose one person");
+  await click(button(el, "Use this profile"));
+  expect(sent.at(-1)).toMatchObject({ keep_member: true, member_id: elena.id });
+  expect(el.querySelectorAll(".turn")).toHaveLength(1);
+  await again.end();
 });

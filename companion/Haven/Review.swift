@@ -119,7 +119,8 @@ struct ReviewSeries: Identifiable, Sendable {
         if kind == .lab {
             // HealthKit's lab projection omits facility and method. Show
             // discrete points only and never assume a common interval.
-            return !id.unit.isEmpty && Set(rows.map(\.day)).count == rows.count
+            return !id.unit.isEmpty && rows.allSatisfy { $0.revision == nil } &&
+                Set(rows.map(\.day)).count == rows.count
         }
         return Set(points.map(\.date)).count == points.count
     }
@@ -139,6 +140,9 @@ struct ReviewSeries: Identifiable, Sendable {
 
     func visitQuestion(at index: Int) -> String {
         let item = rows[index]
+        if item.revision != nil {
+            return "Which version of my \(item.name) report should we use for comparison?"
+        }
         if item.kind == .lab, item.isMarked {
             return "My report flagged \(item.name). What does that mean for me, and when should we follow up?"
         }

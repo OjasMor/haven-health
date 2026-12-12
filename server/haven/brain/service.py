@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from haven.brain import (care, checks, intent, page_owner, picture_page, prompts, records_section,
-                         redflags, selection, triage)
+from haven.brain import (care, checks, comparison, intent, page_owner, picture_page, prompts, records_section,
+                         redflags, selection, subject, triage)
 from haven.brain.card import card_from_text, check_readings, more_urgent, parse_card
 from haven.brain.context import Context, build_context, numbers_in
 from haven.brain.stream import AnswerFilter, RepetitionGuard
@@ -32,6 +32,7 @@ from haven.contracts import (
     ChatMessage,
     Emergency,
     Member,
+    QuestionScreen,
     MessageIn,
     ModelClient,
     ModelManager,
@@ -106,27 +107,25 @@ class HavenBrain:
     # ================================================================ answer
 
     def _switch_for_question(self, text: str, member: Member | None) -> Member | str | None:
-        named = self._named_members(text)
-        if len(named) == 1 and (member is None or named[0].id != member.id):
-            return named[0]
-        if len(named) > 1 and member and member.id not in {m.id for m in named}:
-            return "family"
-        return None
+        named = subject.resolve(text, self.vault.list_members())
+        if isinstance(named, Member) and member and named.id == member.id:
+            return None
+        return named
 
     def screen_before_wait(self, content: str, member_id: str | None = None, *,
-                           keep_member: bool = False) -> Emergency | None:
+                           keep_member: bool = False) -> QuestionScreen:
         """No model, file read or chat write. The normal stream always screens again."""
         settings = self.vault.get_settings()
         member = self.vault.get_member(member_id) if member_id else None
-        if not keep_member:
-            target = self._switch_for_question(content, member)
-            if isinstance(target, Member):
-                member = target
-            elif target == "family":
-                member = None
+        target = None if keep_member else self._switch_for_question(content, member)
+        if isinstance(target, Member):
+            member = target
         age = calc.age(member.birth_date) if member and not self.vault.is_locked(member.id) else None
-        return redflags.screen(content, age_months=age.months if age else None, country=settings.country,
-                               emergency_number=settings.emergency_number)
+        alert = redflags.screen(content, age_months=age.months if age else None, country=settings.country,
+                                emergency_number=settings.emergency_number)
+        # The file would be saved to the selected profile, even if the answer
+        # would switch to somebody else. Resolve that difference before upload.
+        return QuestionScreen(emergency=alert, confirm_profile=target is not None)
 
     async def answer(self, conversation_id: str, content: str, attachments: Sequence[str] = (),
                      member_id: str | None = None, keep_member: bool = False,
@@ -178,9 +177,7 @@ class HavenBrain:
                 yield SSEEvent.error(f"{first}'s profile is locked. Unlock it to continue.",
                                      code="locked")
                 return
-            if switched == "family":
-                member = None
-            elif switched is not None:
+            if isinstance(switched, Member):
                 member = switched
             age = calc.age(member.birth_date) if member else None
             emergency = redflags.screen(
@@ -191,6 +188,10 @@ class HavenBrain:
             if emergency is not None:
                 started = True
                 yield SSEEvent.emergency(emergency)
+            if switched == "choose":
+                yield SSEEvent.error("I can't tell whose records to use. Choose one person for this question.",
+                                     code="choose_profile")
+                return
             history = conv.messages
             try:
                 for fid in attachments:
@@ -222,8 +223,8 @@ class HavenBrain:
 
         try:
             switched_label = None
-            if switched is not None:
-                switched_label = "the whole family" if switched == "family" else switched.name.split()[0]
+            if isinstance(switched, Member):
+                switched_label = switched.name.split()[0]
             async for ev in self._answer_body(conversation_id, conv, content, attachments, member,
                                               emergency, emergency_number, settings, history,
                                               user_msg.id, list(getattr(user_msg, "import_ids", []) or []),
@@ -291,6 +292,18 @@ class HavenBrain:
         yield SSEEvent.status(f"Reading {who} records…")
         if switched_label:
             yield SSEEvent.status(f"Answering about {switched_label}")
+        if member and not (emergency or attachments or import_ids):
+            result = await asyncio.to_thread(comparison.compare, self.vault, member.id, content, selected)
+            if result is not None:
+                answer, sources = result
+                self.vault.check_conversation_access(conversation_id)
+                msg = self.vault.add_message(MessageIn(
+                    conversation_id=conversation_id, role="assistant", content=answer,
+                    sources=sources, scope_member_ids=[member.id]))
+                yield SSEEvent.context(member, sources)
+                yield SSEEvent.token(answer)
+                yield SSEEvent.done(msg.id)
+                return
         # A page attached with the question: whose is it? Decided here, in code, before the
         # model writes anything (QA pass 5: a neighbour's TSH explained as "your TSH").
         imports = await self._wait_imports(import_ids) if import_ids else []
@@ -460,6 +473,12 @@ class HavenBrain:
         if records_md is not None:
             first_text = run.filter.code(records_md)
             sent += [a for a in run.filter.cited if a not in sent]
+            # Only the dated results in the records section, never unrelated facts
+            # found while building context or a different family member’s results.
+            if member and (chosen_md or kind == "result") and not (emergency or attachments or import_ids):
+                for alias in sent:
+                    if alias in context.aliases.readings and context.aliases.owner.get(alias) == member.id:
+                        context.aliases.records[alias].reading = context.aliases.readings[alias]
         yield SSEEvent.context(member, self._source_refs(run, sent))
         if records_md is not None:
             yield SSEEvent.token(first_text)
@@ -1005,39 +1024,6 @@ class HavenBrain:
         except Exception:
             return None
         return None
-
-    _RELATIONS = {
-        "mother": r"mum|mom|mother|mommy|mummy|mama|ma",
-        "father": r"dad|father|daddy|papa|pa",
-        "daughter": r"daughter", "son": r"son", "wife": r"wife", "husband": r"husband",
-        "partner": r"partner|wife|husband",
-        "grandmother": r"grandma|granny|grandmother|nan|nana|nanna|gran",
-        "grandfather": r"grandpa|grandad|granddad|grandfather|gramps",
-        "brother": r"brother", "sister": r"sister", "baby": r"baby",
-    }
-
-    def _named_members(self, text: str) -> list[Member]:
-        """Family members the question names: by first name, or by a relation word ("my
-        mum") that fits exactly one member. Locked members are included (the caller says
-        their profile is locked)."""
-        low = text.lower()
-        try:
-            everyone = self.vault.list_members()
-        except Exception:
-            return []
-        found: list[Member] = []
-        for m in everyone:
-            first = m.name.split()[0].lower()
-            if len(first) >= 2 and re.search(rf"\b{re.escape(first)}(?:'s|s)?\b", low):
-                found.append(m)
-        for rel, words in self._RELATIONS.items():
-            if not re.search(rf"\b(?:my|our|the) (?:{words})\b|\b(?:{words})'s\b", low):
-                continue
-            fits = [m for m in everyone if (m.relation or "").strip().lower() in
-                    {rel, *words.split("|")}]
-            if len(fits) == 1 and fits[0] not in found:
-                found.append(fits[0])
-        return found
 
     def _separate_pages(self, message_id: str | None, hints, members: Sequence[Member]) -> SSEEvent:
         """The question (and photos) must follow every identified person's lock."""

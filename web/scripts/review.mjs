@@ -13,7 +13,7 @@ try {
   p.setDefaultTimeout(7000);
   const errors = [], urls = [], messages = [], previews = [], fileRequests = [];
   const go = hash => p.evaluate(s => { window.location.hash = s; }, hash);
-  const read = path => p.evaluate(s => fetch(s).then(r => r.json()), path);
+  const read = path => p.evaluate(s => fetch("." + s).then(r => r.json()), path);
   p.on("pageerror", e => errors.push(e.message));
   p.on("framenavigated", frame => urls.push(new URL(frame.url()).hash));
   await p.route("**/*", route => {
@@ -26,12 +26,17 @@ try {
       errors.push("Off-device request to " + url.origin);
       return route.abort();
     }
-    if (req.method() === "POST" && ["/api/upload", "/api/imports"].includes(url.pathname)) fileRequests.push(url.pathname);
+    const apiPath = url.pathname.replace(/^\/_haven\/[^/]+/, "");
+    if (req.method() === "POST" && ["/api/upload", "/api/imports"].includes(apiPath)) fileRequests.push(apiPath);
     if (req.method() === "POST" && url.pathname.endsWith("/messages")) messages.push(req.postDataJSON());
     if (req.method() === "POST" && url.pathname.endsWith("/lab-report")) previews.push(req.postDataJSON());
     return route.continue();
   });
   await p.goto(origin + "/?token=" + REVIEW_TOKEN + "#/today");
+  const root = new URL(p.url()).pathname;
+  assert.match(root, /^\/_haven\/[a-zA-Z0-9_-]{32}\/$/);
+  assert(!p.url().includes(REVIEW_TOKEN));
+  assert.deepEqual(await context.cookies(origin + "/"), [], "The root must not receive browser credentials");
   const $ = selector => p.locator(selector);
   const click = name => p.getByRole("button", { name, exact: true }).click();
   const fit = async () => {
@@ -44,7 +49,7 @@ try {
     });
     assert.deepEqual(over, [], "page is too wide");
   };
-  const members = await p.evaluate(() => fetch("/api/members").then(r => r.json()));
+  const members = await p.evaluate(() => fetch("./api/members").then(r => r.json()));
   const daniel = members.find(m => m.name === "Daniel Rivera");
   await $(".lab-picks").waitFor();
   await $(".avatar-row [role=radio]").filter({ hasText: "Daniel" }).click();
@@ -59,6 +64,23 @@ try {
   await click("Remove private-sample.png");
   await click("Remove private-report.pdf");
   assert.deepEqual(fileRequests, []);
+  // The file stays in memory when a question names someone else. Confirm
+  // that the browser has neither uploaded the draft nor started an answer.
+  await $(".today-ask input[type=file]").setInputFiles(document);
+  await $(".today-ask textarea").fill("What does Rosa's report say?");
+  await $(".today-ask textarea").press("Enter");
+  const recipient = $(".turn-profile select");
+  await recipient.waitFor();
+  assert.equal(await recipient.inputValue(), daniel.id);
+  await recipient.selectOption(members.find(m => m.name === "Rosa Delgado").id);
+  await p.setViewportSize({ width: 375, height: 740 });
+  await fit();
+  assert.deepEqual(fileRequests, []);
+  assert.deepEqual(messages, []);
+  await p.setViewportSize({ width: 1280, height: 840 });
+  await go("#/today");
+  await $(".avatar-row [role=radio]").filter({ hasText: "Daniel" }).click();
+  await $(".reading-title h3").filter({ hasText: "Hemoglobin A1c" }).waitFor();
   await click("Source");
   await p.getByRole("dialog").getByText(/5\.7/).first().waitFor();
   await click("Open page 2 of the original");
@@ -76,6 +98,11 @@ try {
   await click("Back to result");
   await $(".viewer-mark").waitFor();
   await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForFunction(() => innerWidth === 390);
+  await image.evaluate(async el => {
+    await el.decode();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const bounds = await $(".viewer-image").boundingBox();
   const mark = await $(".viewer-mark").boundingBox();
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390 && mark.y > bounds.y && mark.y < bounds.y + bounds.height);
@@ -123,11 +150,16 @@ try {
   await p.keyboard.press("Escape");
   await click("Save a question");
   const question = "Are these two results from the same lab?";
-  await $(".visit-question textarea").fill(question);
+  const editor = $(".visit-question textarea");
+  await editor.click();
+  await editor.selectText();
+  await p.keyboard.type(question);
+  assert.equal(await editor.inputValue(), question, "The editor should contain the typed question");
   await $(".visit-question select").selectOption("");
+  assert.equal(await editor.inputValue(), question, "Choosing a visit should keep the edit");
   await click("Create visit and save");
   await p.getByText("Question saved for Lab review").waitFor();
-  const visits = await p.evaluate(() => fetch("/api/visits").then(r => r.json()));
+  const visits = await p.evaluate(() => fetch("./api/visits").then(r => r.json()));
   const visit = visits.find(v => v.title === "Lab review");
   assert.deepEqual(visit.questions, [question]);
   assert.equal(visit.member_id, daniel.id);
@@ -342,7 +374,7 @@ try {
   assert(!containsReading(await read("/api/members/" + daniel.id + "/labs")), "import leaked to a different profile");
 
   // A current/previous panel needs a separate check for every earlier value.
-  const jane = await p.evaluate(() => fetch("/api/members", {
+  const jane = await p.evaluate(() => fetch("./api/members", {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({name:"Jane Doe", birth_date:"1984-03-09", sex:"female"}),
   }).then(r => r.json()));
@@ -390,7 +422,7 @@ try {
     }
     return route.continue();
   });
-  await other.goto(origin + "/" + saved);
+  await other.goto(origin + root + saved);
   await other.locator(".answer-body .chip-source").nth(3).waitFor();
   await go("#/family/" + daniel.id);
   await click("Edit");
@@ -418,7 +450,7 @@ try {
   assert.equal(await other.locator(".answer-body").count(), 0);
   assert.equal(await other.locator(".attach-chip").count(), 0);
   assert.equal((await read("/api/members/" + daniel.id)).photo_file_id, null);
-  assert.equal((await p.request.get(origin + "/api/files/" + avatar.id)).status(), 423);
+  assert.equal((await p.request.get(origin + root + "api/files/" + avatar.id)).status(), 423);
   assert(!await other.getByText(ask, { exact: true }).count());
   assert(!(await read("/api/conversations")).some(c => saved.endsWith(c.id)));
   await other.close();

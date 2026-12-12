@@ -935,7 +935,9 @@ on("DELETE", "/api/conversations/{id}", (m) => {
   db.conversations = db.conversations.filter((x) => x.conversation.id !== m[1]);
   return json(null, 204);
 });
-on("POST", "/api/ask/screen", (_m, r) => json(emergencyFor((r.body as { content: string }).content) ?? null));
+on("POST", "/api/ask/screen", (_m, r) => json({
+  emergency: emergencyFor((r.body as { content: string }).content) ?? null, confirm_profile: false,
+}));
 on("POST", "/api/conversations/{id}/messages", (m, r) => {
   const c = db.conversations.find((x) => x.conversation.id === m[1]);
   if (!c) return err(404, "not_found", "That conversation is not in Haven any more.");

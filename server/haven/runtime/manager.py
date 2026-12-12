@@ -256,7 +256,7 @@ class LlamaModelManager:
         if not mid:
             return False
         cur = self._current
-        if cur is not None and cur.spec.id == mid and cur.alive:
+        if cur is not None and cur.spec.id == mid and cur.alive and not cur.stopping:
             return cur.vision
         spec = config.model_spec(mid)
         return bool(spec.mmproj) and catalog.file_installed(
@@ -307,7 +307,7 @@ class LlamaModelManager:
         cur = self._current
         if self._loading == spec.id:
             return ModelStatus(**base, state="loading", message="Getting ready…")
-        if cur is not None and cur.spec.id == spec.id and cur.alive and cur.ready_at:
+        if cur is not None and cur.spec.id == spec.id and cur.alive and cur.ready_at and not cur.stopping:
             return ModelStatus(**base, state="loaded", progress=1.0, message=self._note(spec.id))
         installed = catalog.is_installed(spec, self.models)
         if installed:
@@ -374,7 +374,7 @@ class LlamaModelManager:
         if mid is None:
             raise ModelUnavailable(NOT_READY)
         cur = self._current
-        if cur is not None and cur.spec.id == mid and cur.alive:
+        if cur is not None and cur.spec.id == mid and cur.alive and not cur.stopping:
             return cur
         if cur is not None:
             await self._stop_current()
@@ -417,8 +417,11 @@ class LlamaModelManager:
         cur = self._current
         if cur is None:
             return
-        self._current = None
+        # The idle monitor can be cancelled mid-stop by aclose(). Keep ownership
+        # until the process and its lifeline are closed, so shutdown can finish it.
         await cur.stop()
+        if self._current is cur:
+            self._current = None
         self._publish(cur.spec.id)
 
     async def _watch(self, proc: LlamaProcess) -> None:

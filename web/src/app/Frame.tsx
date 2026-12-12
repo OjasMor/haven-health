@@ -282,7 +282,7 @@ export function Frame({ section, children }: { section: string; children: ReactN
             aria-current={section === "sample" ? "page" : undefined}>
             <Icon name="leaf" size={18} /><span>Tour</span>
           </a>}
-          {SECTIONS.map((s, i) => status.sample && !status.ready && s.path === "ask" ? null : (
+          {SECTIONS.map((s, i) => (
             <a
               key={s.path}
               href={`#/${s.path}`}

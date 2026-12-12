@@ -24,6 +24,7 @@ import "./styles/components.css";
 import "./styles/screens.css";
 import "./styles/labs.css";
 import "./styles/history.css";
+import "./styles/evidence.css";
 import "./styles/compact.css";
 
 export const APP_NAME = "Haven";
@@ -36,7 +37,7 @@ function Screens() {
   const route = useRoute();
   const { settings, dataVersion, status } = useApp();
   const requested = route.path[0];
-  const section = status.sample && (!requested || requested === "add" || requested === "settings" || (requested === "ask" && !status.ready))
+  const section = status.sample && (!requested || requested === "add" || requested === "settings")
     ? "sample" : requested ?? "today";
   let screen;
   switch (section) {

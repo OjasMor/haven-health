@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -127,17 +127,17 @@ def build_services(
 
 
 class TokenAuthMiddleware:
-    """Every request needs the per-launch token (design §5 privacy 1).
+    """Accept the launch secret by header or issue a path-scoped browser session.
 
-    Accepted: ``X-Haven-Token`` header, or the ``haven_token`` cookie. A page load
-    (non-/api GET) with ``?token=`` sets the cookie (HttpOnly, SameSite=Strict) and
-    redirects to the same URL without the token, so it never sits in history.
-    Every response, including errors, carries the security headers.
+    Cookies are shared across ports. Each launch gets a different directory and
+    an independent HttpOnly credential. Neither is the secret used by the shell.
     """
 
     def __init__(self, app: ASGIApp, token: str) -> None:
         self.app = app
         self.token = token.encode()
+        self.browser_root = "/_haven/" + secrets.token_urlsafe(24)
+        self.browser_key = secrets.token_urlsafe(32)
 
     def _ok(self, candidate: str | None) -> bool:
         return bool(candidate) and hmac.compare_digest(candidate.encode(), self.token)
@@ -158,10 +158,17 @@ class TokenAuthMiddleware:
 
         headers = Headers(scope=scope)
         path: str = scope["path"]
+        browser = path.startswith(self.browser_root + "/")
+        if browser:
+            path = path[len(self.browser_root):]
+            # Consent, sample restrictions, security headers and route matching
+            # must all see the same normalized application path.
+            scope = {**scope, "path": path, "raw_path": quote(path).encode(),
+                     "root_path": self.browser_root}
         is_api = path == "/api" or path.startswith("/api/")
 
         cookie_token = None
-        if raw := headers.get("cookie"):
+        if browser and (raw := headers.get("cookie")):
             jar = SimpleCookie()
             try:
                 jar.load(raw)
@@ -175,21 +182,29 @@ class TokenAuthMiddleware:
 
         if (
             query_token is not None
-            and not is_api
+            and not is_api and not browser
             and scope["type"] == "http"
             and scope["method"] in ("GET", "HEAD")
             and self._ok(query_token)
         ):
             rest = urlencode([(k, v) for k, v in query if k != config.TOKEN_QUERY])
-            location = path + (f"?{rest}" if rest else "")
-            response = Response(status_code=303, headers={"Location": location})
+            location = self.browser_root + quote(path) + (f"?{rest}" if rest else "")
+            response = Response(status_code=303, headers={"Location": location, "Cache-Control": "no-store"})
             response.set_cookie(
-                config.TOKEN_COOKIE, query_token, httponly=True, samesite="strict", path="/"
+                config.TOKEN_COOKIE, self.browser_key, httponly=True, samesite="strict",
+                path=self.browser_root + "/",
             )
             await response(scope, receive, send_secure)
             return
 
-        if self._ok(headers.get(config.TOKEN_HEADER)) or self._ok(cookie_token):
+        own_origin = f"{scope.get('scheme', 'http')}://{headers.get('host', '')}"
+        browser_ok = (
+            browser and cookie_token is not None
+            and hmac.compare_digest(cookie_token.encode(), self.browser_key.encode())
+            and headers.get("origin") in (None, own_origin)
+            and headers.get("sec-fetch-site") in (None, "none", "same-origin")
+        )
+        if self._ok(headers.get(config.TOKEN_HEADER)) or browser_ok:
             await self.app(scope, receive, send_secure)
             return
 

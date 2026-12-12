@@ -27,6 +27,7 @@ const backend = process.env.HAVEN_API ?? "http://127.0.0.1:8765";
 const devToken = process.env.HAVEN_TOKEN ?? "dev";
 
 export default defineConfig({
+  base: "./", // Production runs inside a new cookie directory on every launch.
   plugins: [react(), mockPreviews()],
   build: {
     // The server serves this folder; it is committed so installs need no Node (design §3).

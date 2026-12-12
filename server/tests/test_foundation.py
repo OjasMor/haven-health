@@ -66,14 +66,41 @@ def test_401_without_token(anon: TestClient) -> None:
 def test_first_page_load_sets_cookie_and_strips_token(anon: TestClient) -> None:
     r = anon.get(f"/timeline?token={TEST_TOKEN}&month=2026-01")
     assert r.status_code == 303
-    assert r.headers["location"] == "/timeline?month=2026-01"
-    cookie = r.headers["set-cookie"].lower()
-    assert "haven_token=" in cookie and "httponly" in cookie and "samesite=strict" in cookie
-
-    anon.cookies.clear()
+    root, rest = r.headers["location"].split("/timeline")
+    assert root.startswith("/_haven/") and rest == "?month=2026-01"
+    assert TEST_TOKEN not in r.headers["location"]
+    assert r.headers["cache-control"] == "no-store"
+    cookie = r.headers["set-cookie"]
+    assert f"Path={root}/" in cookie and TEST_TOKEN not in cookie
+    assert "httponly" in cookie.lower() and "samesite=strict" in cookie.lower()
+    assert anon.get(root + "/api/status").status_code == 200
+    assert anon.get(root + "/api/status").headers["cache-control"] == "no-store"
+    assert anon.get("/api/status").status_code == 401
     assert anon.get("/?token=wrong").status_code == 401
+
+    # A browser credential is neither the launch secret nor a general API token.
+    browser_key = anon.cookies[config.TOKEN_COOKIE]
+    anon.cookies.clear()
+    assert anon.get(root + "/api/status").status_code == 401
+    assert anon.get("/api/status", headers={config.TOKEN_HEADER: browser_key}).status_code == 401
     anon.cookies.set(config.TOKEN_COOKIE, TEST_TOKEN)
-    assert anon.get("/api/status").status_code == 200
+    assert anon.get(root + "/api/status").status_code == 401
+    assert anon.get("/api/status").status_code == 401
+
+
+def test_browser_requests_check_origin_and_fetch_site(anon: TestClient) -> None:
+    root = anon.get("/?token=" + TEST_TOKEN).headers["location"]
+    url = root + "api/status"
+    for fields in ({"origin": "null"}, {"origin": "http://testserver:9000"},
+                   {"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "same-site"}):
+        assert anon.get(url, headers=fields).status_code == 401
+    same = {"sec-fetch-site": "same-origin", "origin": "http://testserver"}
+    assert anon.get(url, headers=same).status_code == 200
+    assert anon.get(root, headers={"sec-fetch-site": "none"}).status_code == 200
+    assert anon.get(root + "api/status?token=" + TEST_TOKEN, headers={"cookie": ""}).status_code == 401
+    # Reopening the launch link keeps the first tab working.
+    assert anon.get("/?token=" + TEST_TOKEN).headers["location"] == root
+    assert anon.get(url).status_code == 200
 
 
 def test_security_headers(client: TestClient) -> None:

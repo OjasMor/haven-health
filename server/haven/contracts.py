@@ -902,6 +902,26 @@ class ReviewRequest(_Model):
 # ---------------------------------------------------------------- ask
 
 
+class LabEvidence(_Model):
+    """Values as displayed when the answer was written. The parent citation owns the ID and date."""
+
+    key: str
+    title: str
+    unit: str | None = None
+    value: float | None
+    text: str | None = None
+    flag: Flag | None = None
+    ref_low: float | None = None
+    ref_high: float | None = None
+    ref_text: str | None = None
+    range_source: Literal["record", "guide"] | None = None
+    revision: ResultRevision | None = None
+    comparable: bool = False
+    calculated: bool = False
+    original_unit: str | None = None
+    original_value: float | None = None
+
+
 class SourceRef(_Model):
     """A thing an answer was based on: one of the family's records, or a reference text."""
 
@@ -910,6 +930,8 @@ class SourceRef(_Model):
     label: str
     kind: str | None = None  # RecordKind for records; "reference" otherwise
     date: str | None = None
+    reading: LabEvidence | None = None
+    visit_question: str | None = None  # authored question for an offline reference
 
 
 class Possibility(_Model):
@@ -938,6 +960,13 @@ class Emergency(_Model):
     # What raised it: a red-flag rule id from brain/redflags.py, or "model:<id>" when the
     # model's own check caught it (D172, L12).
     rule: str | None = None
+
+
+class QuestionScreen(_Model):
+    """Before attachment upload, screen symptoms and check who was selected."""
+
+    emergency: Emergency | None = None
+    confirm_profile: bool = False
 
 
 class SecondLook(_Model):
@@ -1619,7 +1648,7 @@ class Brain(Protocol):
     """
 
     def screen_before_wait(self, content: str, member_id: str | None = None, *,
-                           keep_member: bool = False) -> Emergency | None: ...
+                           keep_member: bool = False) -> QuestionScreen: ...
 
     def answer(
         self,

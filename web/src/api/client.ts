@@ -1,9 +1,7 @@
 // The only way the interface talks to the server. Same origin, token-authenticated.
 //
-// Token: in the app, the server sets an HttpOnly cookie on the first page load
-// (/?token=...) and strips the token from the URL, so nothing is needed here. In dev, Vite's
-// proxy adds the header. If a ?token= is still in the URL (any other setup), it is kept in
-// sessionStorage, sent as X-Haven-Token, and removed from the address bar.
+// A production launch redirects to its own directory with an HttpOnly cookie.
+// Vite's development proxy supplies the token header at the root instead.
 
 import type {
   AskEvent,
@@ -58,23 +56,10 @@ import type {
   VisitPatch,
 } from "./types";
 
-const TOKEN_HEADER = "X-Haven-Token";
-const TOKEN_KEY = "haven.token";
-
-function captureToken(): string | null {
-  if (typeof window === "undefined") return null; // unit tests
-  const url = new URL(window.location.href);
-  const fromUrl = url.searchParams.get("token");
-  if (fromUrl) {
-    sessionStorage.setItem(TOKEN_KEY, fromUrl);
-    url.searchParams.delete("token");
-    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-    return fromUrl;
-  }
-  return sessionStorage.getItem(TOKEN_KEY);
-}
-
-const token = captureToken();
+// The URL contains a directory identifier, never the browser credential.
+// Scope every API call and media URL to the same launch as the interface.
+const root = typeof window === "undefined" ? "" :
+  window.location.pathname.match(/^\/_haven\/[a-zA-Z0-9_-]{32}(?=\/)/)?.[0] ?? "";
 
 /** A failed request, with the server's plain-words message (safe to show). */
 export class ApiError extends Error {
@@ -93,7 +78,6 @@ export class ApiError extends Error {
 
 function headers(extra?: HeadersInit, json = false): Headers {
   const h = new Headers(extra);
-  if (token) h.set(TOKEN_HEADER, token);
   if (json) h.set("Content-Type", "application/json");
   return h;
 }
@@ -125,7 +109,7 @@ export async function request<T>(
   } = {},
 ): Promise<T> {
   const isForm = body instanceof FormData;
-  const res = await fetch(withQuery(path, init.query), {
+  const res = await fetch(root + withQuery(path, init.query), {
     method,
     headers: headers(init.headers, body !== undefined && !isForm),
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
@@ -154,15 +138,15 @@ function withQuery(
 }
 
 /**
- * Server-sent events over fetch (works for GET and POST, and sends the token header, which
- * EventSource cannot). Yields `{event, data}` with `data` parsed from JSON. Ends when the
+ * Server-sent events over fetch for GET or POST, using the launch cookie.
+ * Yields `{event, data}` with `data` parsed from JSON. Ends when the
  * server closes the stream; abort with `signal` to stop (the server then stops generating).
  */
 export async function* streamSSE<E extends { event: string; data: unknown }>(
   path: string,
   opts: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal } = {},
 ): AsyncGenerator<E> {
-  const res = await fetch(path, {
+  const res = await fetch(root + path, {
     method: opts.method ?? "GET",
     headers: headers({ Accept: "text/event-stream" }, opts.body !== undefined),
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
@@ -244,9 +228,9 @@ export interface RecordFilter {
 }
 
 /** URL of a stored original or its rendered preview (same origin; the cookie authenticates). */
-export const fileUrl = (id: string) => `/api/files/${enc(id)}`;
-export const previewUrl = (id: string) => `/api/files/${enc(id)}/preview`;
-export const briefHtmlUrl = (visitId: string) => `/api/visits/${enc(visitId)}/brief.html`;
+export const fileUrl = (id: string) => `${root}/api/files/${enc(id)}`;
+export const previewUrl = (id: string) => `${root}/api/files/${enc(id)}/preview`;
+export const briefHtmlUrl = (visitId: string) => `${root}/api/visits/${enc(visitId)}/brief.html`;
 
 export const api = {
   // app
@@ -259,7 +243,7 @@ export const api = {
   usage: () => request<VaultUsage>("GET", "/api/vault/usage"),
   /** A sealed backup (D52), returned as a Blob with the server's file name; the caller saves it. */
   exportVault: async (passphrase: string): Promise<{ blob: Blob; name: string }> => {
-    const res = await fetch("/api/vault/export", {
+    const res = await fetch(root + "/api/vault/export", {
       method: "POST",
       headers: headers(undefined, true),
       body: JSON.stringify({ passphrase }),
@@ -302,7 +286,7 @@ export const api = {
     request<void>("DELETE", `/api/members/${enc(id)}`, undefined, { query: { purge: purge || undefined } }),
   /** The member's records as a FHIR R4 Bundle, for taking elsewhere. */
   exportFhir: async (id: string): Promise<{ blob: Blob; name: string }> => {
-    const res = await fetch(`/api/members/${enc(id)}/fhir`, { headers: headers(), credentials: "same-origin" });
+    const res = await fetch(`${root}/api/members/${enc(id)}/fhir`, { headers: headers(), credentials: "same-origin" });
     if (!res.ok) throw await toError(res);
     const cd = res.headers.get("Content-Disposition") ?? "";
     return { blob: await res.blob(), name: /filename="?([^";]+)"?/.exec(cd)?.[1] ?? "records.fhir.json" };
@@ -356,7 +340,7 @@ export const api = {
   fileInfo: (id: string, signal?: AbortSignal) => request<FileRef>("GET", `/api/files/${enc(id)}/info`, undefined, { signal }),
   /** The text Haven read from a stored document (vault). */
   filePage: async (id: string, page: number, password: string, line: string, signal?: AbortSignal) => {
-    const response = await fetch(`/api/files/${enc(id)}/page`, {
+    const response = await fetch(`${root}/api/files/${enc(id)}/page`, {
       method: "POST", credentials: "same-origin", headers: headers(undefined, true), signal, cache: "no-store",
       body: JSON.stringify({ page, password: password || undefined, line }),
     });
@@ -419,7 +403,7 @@ export const api = {
     request<ConversationDetail>("GET", `/api/conversations/${enc(id)}`, undefined, { signal }),
   deleteConversation: (id: string) => request<void>("DELETE", `/api/conversations/${enc(id)}`),
   screenBeforeWait: (body: Pick<MessageCreate, "content" | "member_id" | "keep_member">, signal?: AbortSignal) =>
-    request<Emergency | null>("POST", "/api/ask/screen", body, { signal }),
+    request<{ emergency: Emergency | null; confirm_profile: boolean }>("POST", "/api/ask/screen", body, { signal }),
   /** POST /api/conversations/{id}/messages: the answer stream. */
   ask: (conversationId: string, body: MessageCreate, signal?: AbortSignal) =>
     answerStream(`/api/conversations/${enc(conversationId)}/messages`, {

@@ -8,7 +8,8 @@ assert(REVIEW_TOKEN && /^\d+$/.test(REVIEW_PORT), "Run make test-review");
 const origin = "http://127.0.0.1:" + REVIEW_PORT;
 const browser = await launch();
 try {
-  const p = await browser.newPage({ reducedMotion: "reduce", viewport: { width: 1240, height: 840 } });
+  const context = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1240, height: 840 } });
+  const p = await context.newPage();
   p.setDefaultTimeout(8000);
   const errors = [];
   p.on("pageerror", error => errors.push(error.message));
@@ -25,6 +26,26 @@ try {
   const tour = () => $(".sample-notice a").click();
   await p.goto(origin + "/?token=" + REVIEW_TOKEN);
   await p.getByRole("heading", { name: "Meet the Rivera family" }).waitFor();
+  // Two vaults on different loopback ports in one cookie jar must stay independent.
+  const { NEIGHBOR_PORT, NEIGHBOR_TOKEN } = process.env;
+  if (NEIGHBOR_PORT && NEIGHBOR_TOKEN) {
+    const other = await p.context().newPage();
+    const neighbor = "http://127.0.0.1:" + NEIGHBOR_PORT;
+    assert.deepEqual(await p.context().cookies(neighbor + "/"), []);
+    await other.goto(neighbor + "/?token=" + NEIGHBOR_TOKEN);
+    await other.getByRole("button", { name: "Get started", exact: true }).waitFor();
+    const root = new URL(p.url()).pathname, otherRoot = new URL(other.url()).pathname;
+    assert.notEqual(root, otherRoot);
+    const status = page => page.evaluate(() => fetch("./api/status").then(r => r.json()));
+    assert.equal((await status(other)).sample, false);
+    assert.equal((await status(p)).sample, true);
+    assert.equal((await p.request.get(neighbor + root + "api/status")).status(), 401);
+    assert.equal((await other.request.get(origin + otherRoot + "api/status")).status(), 401);
+    assert.deepEqual(await p.context().cookies(origin + "/api/status"), []);
+    await p.reload();
+    await p.getByRole("heading", { name: "Meet the Rivera family" }).waitFor();
+    await other.close();
+  }
   const accept = button("Agree and continue");
   assert.equal(await accept.isDisabled(), true);
   await p.getByRole("checkbox").check();
@@ -33,6 +54,41 @@ try {
   assert.equal(await $(".sample-stops a").count(), 3);
   assert.deepEqual(await violations(p), []);
   assert.equal(await $(".sidebar-add, .sidebar a[href='#/settings'], input[type=file]").count(), 0);
+  // A real saved comparison, no model download or personal data required.
+  await $(".sample-stops button").click();
+  const date = p.getByRole("combobox", { name: "Test date to inspect" });
+  await date.waitFor();
+  assert.equal(await date.inputValue(), "2026-08-06");
+  assert.equal(await $(".evidence-plot").count(), 2);
+  assert.equal(await $(".evidence-plot .chart-line").count(), 2);
+  assert.match(await $(".evidence-box").innerText(), /10 readings · 5 dates/);
+  assert.match(await $(".answer .md").innerText(), /Both readings fell .*July 19, 2025, then rose/);
+  assert.equal(await $("input[type=file], .ask-bottom textarea").count(), 0);
+  assert(!new URL(p.url()).hash.match(/ferritin|hemoglobin|reading|2026/i));
+  assert.deepEqual(await violations(p), []);
+  await button("Earlier test date").focus();
+  await p.keyboard.press("Enter");
+  await p.keyboard.press("Enter");
+  assert.equal(await date.inputValue(), "2025-07-19");
+  assert.equal(await $(".evidence-reading .flagged").count(), 2);
+  assert.match(await $(".evidence-reading").first().innerText(), /11 ng\/mL/);
+  await $(".evidence-reading").first().click();
+  await $(".record-view").waitFor();
+  assert.match(await $(".record-view").innerText(), /July 19, 2025/);
+  assert.equal(await button("Ask about this").count(), 0);
+  await p.keyboard.press("Escape");
+  await p.reload();
+  await date.waitFor();
+  assert.equal(await date.inputValue(), "2026-08-06");
+  await button("Save these questions to a visit").click();
+  const visit = p.getByRole("dialog");
+  await visit.waitFor();
+  assert.match(await visit.innerText(), /Elena Rivera/);
+  assert.equal(await visit.locator("textarea").count(), 2);
+  await visit.getByRole("combobox").selectOption("");
+  await button("Create visit and save").click();
+  await p.getByText("Saved to a visit", { exact: true }).waitFor();
+  await tour();
   await $(".sample-stops a").first().click();
   await $(".hd-history .link-cell").first().waitFor();
   assert.equal(await $(".hd-history .link-cell").count(), 5);
@@ -59,12 +115,19 @@ try {
   await $(".sample-stops a").last().waitFor();
   assert.deepEqual(await violations(p), []);
   assert.equal(await p.evaluate(() => document.querySelector(".main").scrollWidth > window.innerWidth), false);
-  for (const path of ["add", "settings", "ask"]) {
+  await $(".sample-stops button").click();
+  await date.waitFor();
+  await date.selectOption("2025-07-19");
+  assert.equal(await $(".evidence-reading .flagged").count(), 2);
+  assert.deepEqual(await violations(p), []);
+  assert.equal(await $(".answer-evidence").evaluate(e => e.scrollWidth > e.clientWidth), false);
+  await tour();
+  for (const path of ["add", "settings"]) {
     await p.evaluate(section => { window.location.hash = "/" + section; }, path);
     await p.waitForFunction(() => document.querySelector(".sample-stops") && !document.querySelector("input[type=file]"));
   }
   assert.deepEqual(errors, []);
-  console.log("Passed the offline sample tour, consent, real history, highlighted report and visit selection.");
+  console.log("Passed the offline tour, chart and reload, source lookup, visit questions, history and highlighted report.");
 } finally {
   await browser.close();
 }

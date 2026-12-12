@@ -295,6 +295,37 @@ async def test_idle_unload_waits_for_settings_time(haven_home, xl, fake_llama):
         await m.aclose()
 
 
+async def test_shutdown_during_idle_unload_finishes_closing_the_supervisor(
+    haven_home, xl, fake_llama, monkeypatch
+):
+    m = make(haven_home, StubVault(keep_loaded_minutes=30))
+    proc = None
+    try:
+        await m.ensure_loaded("doctor")
+        proc = m._current
+        stop = proc.stop
+        in_stop = asyncio.Event()
+
+        async def interrupt_once():
+            if not in_stop.is_set():
+                proc.stopping = True
+                in_stop.set()
+                await asyncio.Future()  # aclose cancels the idle monitor at this point
+            await stop()
+
+        monkeypatch.setattr(proc, "stop", interrupt_once)
+        m.clock = lambda: time.monotonic() + 31 * 60
+        await asyncio.wait_for(in_stop.wait(), 5)
+        await asyncio.wait_for(m.aclose(), 10)
+        assert not proc.alive
+        assert proc.proc.stdin.is_closing()
+        assert not proc.key_file.exists() and not proc.pid_file.exists()
+    finally:
+        await m.aclose()
+        if proc is not None and proc.alive:
+            await stop()
+
+
 async def test_clerk_swaps_with_the_doctor(haven_home, vault, xl, fake_llama):
     install("clerk-q4_k_m")
     vault.meta["use_document_reader"] = "1"  # L11: only when the person turned it on

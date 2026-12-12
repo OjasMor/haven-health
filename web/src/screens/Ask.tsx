@@ -9,12 +9,13 @@ import type { AnswerCard, Conversation, Emergency, Import, Member, Message, Seco
 import { FOCUS_ASK_EVENT } from "../app/Frame";
 import { footerLine, useApp } from "../app/state";
 import { AnswerBody, AnswerCardView, AnswerSources, EmergencyCard, SecondLookMark, useChipContext } from "../components/Answer";
+import { ComparisonVisit } from "../components/AnswerEvidence";
 import { Avatar, FamilyGlyph, WhoSwitcher } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Button, IconButton, Notice, Working } from "../components/ui";
 import { firstName, whenShort } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
-import { navigate, type Route } from "../lib/router";
+import { askHaven, COMPARE_READINGS, href, navigate, type Route } from "../lib/router";
 import { UnlockCard } from "./Family";
 import { GettingReady } from "../components/GettingReady";
 
@@ -167,6 +168,7 @@ function AnswerView({
   memberId,
   onRetry,
   onAskInstead,
+  onChoose,
   onSendNow,
 }: {
   a: LiveAnswer;
@@ -175,11 +177,12 @@ function AnswerView({
   onRetry?: () => void;
   /** Ask the same question again about the person it was sent about (keep_member). */
   onAskInstead?: () => void;
+  onChoose?: (id: string) => void;
   /** Stop waiting for the attached page and ask now. */
   onSendNow?: () => void;
 }) {
   const ctx = useChipContext(a.sources);
-  const { memberById, refreshMembers } = useApp();
+  const { memberById, refreshMembers, members } = useApp();
   const m = a.member ?? memberById(memberId) ?? null;
   const immediate = a.emergency?.level === "emergency";
   const showWorking = !immediate && streaming && !a.text && !a.error;
@@ -225,6 +228,7 @@ function AnswerView({
           <Working key={a.status.replace(/\d+%/, "")}>{a.status}</Working>
         </div>
       ) : null}
+      {!a.emergency && a.done && !a.error && <ComparisonVisit ctx={ctx} memberId={a.member?.id ?? a.answeredFor ?? null} />}
       {!immediate && a.summary ? <AnswerCardView card={a.summary} visitFor={a.member?.id ?? a.answeredFor ?? null} /> : null}
       {a.secondLook?.verdict === "ok" ? <SecondLookMark look={a.secondLook} /> : null}
       {a.stopped ? <p className="soft small turn-stopped">Stopped. Ask again whenever you like.</p> : null}
@@ -233,6 +237,18 @@ function AnswerView({
         <div className="turn-locked">
           <UnlockCard member={m} onUnlocked={() => void refreshMembers()} />
         </div>
+      ) : a.error && a.errorCode === "choose_profile" && onChoose && !streaming ? (
+        <Notice icon="person">
+          <p>{a.error}</p>
+          <div className="turn-profile">
+            <select aria-label="Profile for this question" value={memberId ?? ""} onChange={e => onChoose(e.target.value)}>
+              <option value="" disabled>Choose a person</option>
+              {members.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+            </select>
+            <Button variant="primary" size="sm" disabled={!memberId || !onAskInstead}
+              onClick={onAskInstead}>Use this profile</Button>
+          </div>
+        </Notice>
       ) : a.error ? (
         <Notice
           tone="calm"
@@ -263,6 +279,25 @@ const SUGGEST_ICON: { [k: string]: IconName } = {
   medicine: "medicines",
   visit: "visits",
 };
+
+function ChartSuggestions({ memberId }: { memberId: string | null }) {
+  const labs = useResource(s => memberId ? api.labs(memberId, "lab", s) : Promise.resolve([]), [memberId]);
+  const choices = (labs.data ?? []).filter(s => s.points.length > 1 && s.points.every(p => p.record_id))
+    .sort((a, b) => b.points.length - a.points.length).slice(0, 4);
+  return <div className="ask-empty">
+    <h2>Explore your results</h2>
+    <p className="soft">{!memberId ? "Choose someone above to compare their tests." :
+      "See the numbers and the range on each date. Each reading opens its source."}</p>
+    {memberId && <ul className="suggestions">
+      {choices.map(s => <li key={s.key}>
+        <button type="button" onClick={() => askHaven(memberId, COMPARE_READINGS, s.points.slice(-8).map(p => p.record_id!))}>
+          <Icon name="health" size={17} /> <span>{s.title} · {s.points.length > 8 ? "Last 8" : s.points.length} readings</span>
+        </button>
+      </li>)}
+    </ul>}
+    <a className="trend-link" href={href("/health", { member: memberId, kind: "history" })}>Choose readings in Health <Icon name="arrowRight" size={16} /></a>
+  </div>;
+}
 
 function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: string) => void }) {
   const { memberById } = useApp();
@@ -477,7 +512,14 @@ export function Ask({ route }: { route: Route }) {
   // Follow the answer as it streams, unless the reader scrolled up.
   useEffect(() => {
     const el = threadRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el || !stick.current) return;
+    if (turns.at(-1)?.answer.sources.some(s => s.reading?.calculated)) {
+      // A complete calculation arrives at once. Keep the date controls in view.
+      const last = el.querySelector<HTMLElement>(".turn:last-child");
+      if (last) el.scrollTop = Math.max(0, last.offsetTop - 16);
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [turns]);
 
   const patchLast = useCallback((f: (a: LiveAnswer) => LiveAnswer) => {
@@ -493,7 +535,8 @@ export function Ask({ route }: { route: Route }) {
   const send = useCallback(
     async (content: string, given?: ChatAttachment[], keepMember?: boolean, labIds?: string[]) => {
       if (sendingRef.current) return;
-      const list = (given ?? att.items).filter((a) => a.state === "ready");
+      const list = (given ?? att.items).filter((a) => a.state === "ready").map(a =>
+        a.draft ? { ...a, member: whoseRecords(memberById(memberId)) } : a);
       const files = list.filter((a) => a.kind === "image" && (a.file_id || a.draft));
       const records = list.filter((a) => a.kind === "record" && (a.import_id || a.draft));
       const patchAttachment = (key: string, patch: Partial<ChatAttachment>) => {
@@ -515,14 +558,19 @@ export function Ask({ route }: { route: Route }) {
         // and let the full answer stream run without that wait on any alert.
         skipWait.current = false;
         if (records.length || files.some(f => f.draft)) {
-          const alert = await api.screenBeforeWait({ content, member_id: memberId, keep_member: keepMember }, ac.signal)
-            .catch(() => undefined);
-          if (ctrl.current !== ac) return;
-          if (alert !== null) skipWait.current = true; // on failure go straight to the regular screen too
+          const screen = await api.screenBeforeWait({ content, member_id: memberId, keep_member: keepMember }, ac.signal);
+          if (ctrl.current !== ac || ac.signal.aborted) return;
+          const alert = screen.emergency;
           if (alert) {
+            skipWait.current = true;
             patchLast((a) => ({ ...a, emergency: worse(a.emergency, alert) }));
             stick.current = false;
             pinned.current = true;
+          }
+          if (screen.confirm_profile) {
+            patchLast(a => ({ ...a, done: true, errorCode: "choose_profile",
+              error: "Check whose records to use before saving this attachment." }));
+            return;
           }
         }
         if (ac.signal.aborted) return;
@@ -654,7 +702,7 @@ export function Ask({ route }: { route: Route }) {
         }
       }
     },
-    [att, convId, memberId, patchLast, convs],
+    [att, convId, memberId, memberById, patchLast, convs],
   );
 
   // Arriving from Today with a question: ask it at once.
@@ -786,7 +834,9 @@ export function Ask({ route }: { route: Route }) {
           <div className="ask-thread-inner">
             {loading ? <Working>Opening the conversation…</Working> : null}
             {loadError ? <Notice>{loadError}</Notice> : null}
-            {!loading && !loadError && turns.length === 0 ? <EmptyAsk memberId={memberId} onAsk={(t) => void send(t)} /> : null}
+            {!loading && !loadError && turns.length === 0 && (notReady
+              ? <ChartSuggestions memberId={memberId} />
+              : <EmptyAsk memberId={memberId} onAsk={(t) => void send(t)} />)}
             {turns.map((t, i) => {
               const isLast = i === turns.length - 1;
               return (
@@ -815,10 +865,14 @@ export function Ask({ route }: { route: Route }) {
                     streaming={isLast && streaming}
                     memberId={memberId}
                     onRetry={isLast && !streaming && lastUser ? askAgain : undefined}
-                    onAskInstead={isLast && !streaming && t.user.content ? () => void send(t.user.content, t.user.attachments, true) : undefined}
+                    onChoose={isLast ? setMemberId : undefined}
+                    onAskInstead={isLast && !streaming && t.user.content ? () => {
+                      if (t.answer.errorCode === "choose_profile") setTurns(ts => ts.slice(0, -1));
+                      void send(t.user.content, t.user.attachments, true, t.user.labIds);
+                    } : undefined}
                     onSendNow={isLast && streaming ? () => (skipWait.current = true) : undefined}
                   />
-                  {isLast && !streaming && t.answer.done && !t.answer.error && lastUser ? (
+                  {isLast && !streaming && t.answer.done && !t.answer.error && lastUser && !t.answer.sources.some(s => s.reading?.calculated) ? (
                     <div className="turn-actions">
                       <Button size="sm" variant="quiet" icon="refresh" onClick={askAgain}>
                         Ask again
@@ -832,13 +886,14 @@ export function Ask({ route }: { route: Route }) {
         </div>
 
         <div className="ask-bottom">
-          {notReady ? (
+          {notReady && !status.sample ? (
             <div className="ask-ready-note">
-              {download ? <GettingReady what="answers" compact /> : <p>For answers, <a href="#/settings/advanced">set up a local model</a>.</p>}
-              <p className="soft small">Haven checks for some warning signs. In an emergency, call for help now.</p>
+              {download
+                ? <GettingReady what="answers" compact />
+                : <p>Try “Show my glucose history” or <a href="#/settings/advanced">set up a model</a> for other questions.</p>}
             </div>
           ) : null}
-          <Composer
+          {(!status.sample || !notReady) && <Composer
             streaming={streaming}
             onSend={(t) => void send(t)}
             onStop={() => ctrl.current?.abort()}
@@ -847,7 +902,7 @@ export function Ask({ route }: { route: Route }) {
             onFiles={status.sample ? undefined : (f) => void onFiles(f)}
             busy={att.busy || loading || !!loadError}
             initial={autoSend ? "" : q}
-          />
+          />}
           <p className="ask-foot">
             {footerLine(settings?.emergency_number)}
           </p>

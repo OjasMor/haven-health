@@ -784,3 +784,230 @@ def test_pressure_is_a_dated_pair_not_interchangeable_numbers(claim, wrong):
     assert bool(f.reading_flags) == wrong
     if wrong:
         assert claim not in text
+
+
+@pytest.mark.parametrize("claim, wrong", [
+    ("Your hemoglobin and ferritin levels have both shown an upward trend since July 2023.", True),
+    ("The upward trend in both hemoglobin and ferritin suggests a change.", True),
+    ("Your ferritin is trending upward.", True),
+    ("Your ferritin is trending down.", True),
+    ("Ferritin has shown a rising trend since July 2025.", False),
+    ("Ferritin has been trending down since July 2025.", True),
+    ("Your ferritin has shown a steady increase since January 17, 2026.", False),
+    ("Your ferritin has shown a steady decrease since 2026-01-17.", True),
+    ("Ferritin fell until 2025, then rose.", False),
+    ("Your ferritin has been rising recently.", False),
+    ("Your ferritin does not show an upward trend.", False),
+    ("Could your ferritin be trending upward?", False),
+    ("If your ferritin shows an upward trend, ask your clinician what that means.", False),
+    ("An upward trend in ferritin can have different explanations.", False),
+    ("Your ferritin went up from the previous result.", False),
+    ("There is no steady rise in the ferritin series.", False),
+])
+def test_trend_claims_are_checked_before_a_sentence_or_card_leaves_haven(claim, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    fact = LabFact(alias="R1", record_id="f", key="ferritin", name="Ferritin", value=38, unit="ng/mL",
+                   date="2026-08-06", member_name="Ada", flag="normal", range_text=None, trend_text=None,
+                   line="", points=[("2023-07-19", 34), ("2024-07-19", 18), ("2025-07-19", 11),
+                                    ("2026-01-17", 24), ("2026-08-06", 38)])
+    readings = ReadingCheck([fact])
+    assert bool(readings.mismatch(claim)) == wrong
+    for size in (1, 7, 100):
+        f = AnswerFilter(_aliases(), readings=readings)
+        output = "".join(f.feed(claim[i:i + size]) for i in range(0, len(claim), size)) + f.finish()
+        assert bool(f.reading_flags) == wrong
+        assert f.check_reading(claim) is (not wrong)
+        if wrong:
+            assert claim not in output
+
+
+@pytest.mark.parametrize("line", [
+    "Both values have increased since July 2023, which aligns with your record of anemia that is improving with iron tablets.",
+    "Your readings improved due to the metformin.",
+    "Since your ferritin is currently within the usual range and your hemoglobin is also within the usual range, it is a good sign that your iron levels are improving.",
+    "These normal results prove your anemia has resolved.",
+    "Your results are normal, so you are healthy.",
+    "Your blood tests are in range, meaning you are recovering.",
+    "You should discuss this with your doctor to ensure your current treatment is working.",
+    "Your current treatment seems to be working.",
+    "Her current therapy has helped.",
+    "Your levels came down after starting a statin.",
+    "If you have fatigue or shortness of breath, mention it to your doctor at your next routine visit.",
+    "Tell the doctor at your next appointment about any chest pressure.",
+    "You can wait until tomorrow for sudden confusion.",
+])
+def test_no_guessed_treatment_response_or_delaying_emergency_signs(line):
+    from haven.brain.guard import result_caution, safe_summary
+
+    assert result_caution(line) and not safe_summary(line)
+    for size in (1, 17, 1000):
+        text, _ = _run(line, size)
+        assert line not in text
+
+
+@pytest.mark.parametrize("line", [
+    "Has the fatigue improved with iron tablets?",
+    "If your symptoms improved with your medicine, tell the pharmacist.",
+    "Serum iron levels can vary.",
+    "If you have chest pressure, do not wait until the next appointment. Get help now.",
+    "Bring the results to your next routine visit.",
+    "Ask about previous iron measurements at the next visit.",
+    "Your results are normal, but this cannot show whether your anemia has resolved.",
+    "Ask whether your current treatment is working.",
+    "Are my blood tests in range because I am recovering?",
+    "An in-range blood test cannot prove that you are healthy.",
+    "Your ferritin was in range on the date shown.",
+])
+def test_treatment_questions_and_clear_warnings_can_still_appear(line):
+    from haven.brain.guard import result_caution
+
+    assert result_caution(line) is None
+
+
+
+@pytest.mark.parametrize("claim, wrong", [
+    ("The vitamin D level was 31 ng/mL in January 2026, which is 7 ng/mL higher than the previous result.", True),
+    ("Your vitamin D was 31 ng/mL in January 2026, which is 12 ng/mL higher than the previous result.", False),
+    ("Your Vitamin D was 38 ng/mL in January 2026, which is 7 ng/mL higher than the previous result.", True),
+    ("The vitamin D was 31 ng/mL on August 6, 2026.", True),
+    ("Vitamin D was 31 ng/mL on January 17, 2026.", False),
+    ("Your vitamin D is 38 ng/mL, 7 ng/mL lower than your previous result.", True),
+    ("Your vitamin D was 31 ng/mL, 7 ng/mL higher than your previous result.", True),
+    ("Your vitamin D was 31 ng/mL, 12 ng/mL higher than your previous result.", False),
+    ("Your vitamin D is 38 ng/mL, 7 ng/mL higher than your previous result.", False),
+    ("Your vitamin D is 38 ng/mL, 19 ng/mL higher than the previous result.", True),
+    ("Your vitamin D rose by 7 ng/mL since January 2026.", False),
+    ("Your vitamin D rose by 7 ng/mL since July 2025.", True),
+    ("Your vitamin D level rose by 19 ng/mL since July 2025.", False),
+    ("Your vitamin D went up by 7 ng/mL since January 2024.", True),
+    ("Your vitamin D went up 7 mg/dL from your previous reading.", True),
+    ("Your vitamin D has gone up by 7 ng/mL since your last test.", False),
+    ("Your vitamin D went up from 19 ng/mL to 38 ng/mL.", False),
+    ("Your vitamin D went up from 38 ng/mL to 19 ng/mL.", True),
+    ("Your vitamin D fell from 19 ng/mL to 38 ng/mL.", True),
+    ("Your vitamin D went up from 20 to 38 ng/mL.", True),
+    ("Your vitamin D rose from 31 ng/mL in January 2026 to 38 ng/mL in August 2026.", False),
+    ("Your vitamin D rose from 31 ng/mL in July 2025 to 38 ng/mL in August 2026.", True),
+    ("Your vitamin D rose from 19 ng/mL to 31 ng/mL in January 2026.", False),
+    ("Your vitamin D went up by 22.6% since the previous result.", False),
+    ("Your vitamin D went up by 7% since the previous result.", True),
+    ("Your vitamin D rose by 19 ng/mL in the past year.", False),  # not a named comparison
+    ("What if your vitamin D went up from 30 to 50 ng/mL?", False),
+    ("Your vitamin D may go up by 10 ng/mL over time.", False),
+    ("If your vitamin D fell from 23 to 18 ng/mL, what would it mean?", False),
+    ("The range for vitamin D goes from 30 to 100 ng/mL.", False),
+    ("A vitamin D level of 19 ng/mL can be below the usual range.", False),
+    ("Your vitamin D is 38 ng/mL, 8 ng/mL higher than the lower limit.", False),
+])
+def test_reported_changes_match_the_interval_and_unit(claim, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    fact = LabFact(alias="R1", record_id="v", key="vitamin_d", name="Vitamin D (25-hydroxy)", value=38, unit="ng/mL",
+                   date="2026-08-06", member_name="Ada", flag="normal", range_text=None, trend_text=None,
+                   line="", points=[("2023-07-19", 26), ("2024-07-19", 21), ("2025-07-19", 19),
+                                    ("2026-01-17", 31), ("2026-08-06", 38)])
+    check = ReadingCheck([fact])
+    assert bool(check.mismatch(claim)) == wrong
+    for size in (1, 19, 150):
+        f = AnswerFilter(_aliases(), readings=check)
+        output = "".join(f.feed(claim[i:i + size]) for i in range(0, len(claim), size)) + f.finish()
+        assert bool(f.reading_flags) == wrong
+        assert f.check_reading(claim) is (not wrong)
+        if wrong:
+            assert claim not in output
+
+
+
+@pytest.mark.parametrize("claim, wrong", [
+    ("Your A1c fell by 1 percentage point since your previous result.", False),
+    ("Your A1c fell by 1% since your previous result.", True),
+    ("Your A1c fell by 0.5 percentage points since the previous test.", True),
+    ("Your A1c fell by 12.5% from the last test.", False),
+    ("Your A1c went down by 1 mg/dL since the previous result.", True),
+    ("Your A1c went up from 8% to 7%.", True),
+    ("Your A1c went down from 8% to 7%.", False),
+])
+def test_absolute_and_relative_percentage_changes(claim, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    f = LabFact(alias="R1", record_id="a", key="hba1c", name="Hemoglobin A1c", value=7, unit="%",
+                date="2026-08-06", member_name="Ada", flag="high", range_text=None, trend_text=None,
+                line="", points=[("2026-01-17", 8), ("2026-08-06", 7)])
+    assert bool(ReadingCheck([f]).mismatch(claim)) == wrong
+
+
+@pytest.mark.parametrize("claim,wrong", [
+    ("Daniel's A1c is above the normal range and has been fluctuating.", False),
+    ("Daniel Rivera's latest A1c has been fluctuating.", False),
+    ("Rosa Rivera’s A1c has stayed about the same.", False),
+    ("**Rosa's** hemoglobin A1c has been fluctuating.", True),
+    ("Daniel's HbA1c has stayed about the same.", True),
+    ("Rosa Rivera’s A1c has been fluctuating.", True),
+    ("Rivera's A1c has been fluctuating.", True),
+    ("Lucy's A1c has been fluctuating.", True),
+    ("Daniel Rivera's latest A1c was 5.7%.", False),
+    ("Rosa Rivera’s latest A1c was 5.7%.", True),
+    ("Rivera’s latest A1c was 5.7%.", True),
+    ("Rosa’s latest A1c was 5.6%.", False),
+    ("Rosa Rivera's latest blood pressure was 120/82 mmHg.", True),
+    ("Daniel Rivera's latest blood pressure was 120/82 mmHg.", False),
+    ("Daniel's A1c has been fluctuating. Rosa's A1c has stayed about the same.", False),
+])
+def test_named_family_readings_use_one_person_even_with_a_shared_surname(claim, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    def a1c(who, values):
+        return LabFact(alias="R1", record_id="a", key="hba1c", name="Hemoglobin A1c", value=values[-1],
+                       unit="%", member_name=who, flag=None, range_text=None, trend_text=None,
+                       date="2026-01-01", line="",
+                       points=[(f"{2024+i}-01-01", v) for i, v in enumerate(values)])
+
+    facts = [a1c("Daniel Rivera", [5.6, 6.1, 5.7]), a1c("Rosa Rivera", [5.6, 5.7, 5.6]),
+             LabFact(alias="R3", record_id="b", key="blood-pressure", name="Blood pressure",
+                     value=120, value2=82, unit="mmHg", member_name="Daniel Rivera", flag=None,
+                     range_text=None, trend_text=None, date="2026-01-01", line="")]
+    check = ReadingCheck(facts, ("Daniel Rivera", "Rosa Rivera", "Lucy Rivera"))
+    assert bool(check.mismatch(claim)) == wrong
+    filtered = AnswerFilter(_aliases(), readings=check)
+    text = filtered.feed(claim) + filtered.finish()
+    assert bool(filtered.reading_flags) == wrong
+    if wrong:
+        assert claim not in text
+
+
+def test_direction_checks_skip_a_different_relatives_matching_number():
+    from dataclasses import replace
+    from haven.brain.checks import shape_mismatches
+
+    high = LabFact(alias="R1", record_id="h", key="hba1c", name="Hemoglobin A1c", value=5.7,
+                   unit="%", member_name="Daniel Rivera", flag="high", range_text=None,
+                   trend_text=None, date="2026-01-01", line="",
+                   points=[("2024-01-01", 5.6), ("2025-01-01", 6.1), ("2026-01-01", 5.7)])
+    normal = replace(high, member_name="Rosa Rivera", alias="R2", record_id="r", flag="normal",
+                     points=[("2024-01-01", 5.6), ("2025-01-01", 5.7), ("2026-01-01", 5.7)])
+    facts = [high, normal]
+    assert not direction_mismatches("Rosa Rivera’s A1c of 5.7% is within the range.", facts)
+    assert direction_mismatches("Daniel Rivera’s A1c of 5.7% is within the range.", facts)
+    assert not shape_mismatches("Daniel's A1c has been fluctuating.", facts)
+    assert shape_mismatches("Rosa's A1c has been fluctuating.", facts)
+
+
+@pytest.mark.parametrize("line,wrong", [
+    ("Changes in diet or physical activity can cause LDL levels to fluctuate between tests.", False),
+    ("LDL levels may fluctuate between visits.", False),
+    ("Your LDL can sometimes fluctuate.", False),
+    ("Your LDL has fluctuated between the tests.", True),
+    ("Your LDL has been fluctuating and can be affected by other things.", True),
+    ("LDL can fluctuate. Your LDL has been fluctuating.", True),
+    ("LDL may fluctuate, but your LDL has been fluctuating.", True),
+    ("The continued fluctuations in your LDL can have several causes.", True),
+])
+def test_general_variation_is_different_from_claiming_a_personal_pattern(line, wrong):
+    from haven.brain.checks import ReadingCheck
+
+    f = LabFact(alias="R1", record_id="ldl", key="ldl", name="LDL cholesterol", value=135,
+                unit="mg/dL", member_name="Daniel", flag="high", range_text=None,
+                trend_text=None, date="2025-03-13", line="",
+                points=[("2024-01-18", 125), ("2025-03-13", 135)])
+    assert bool(ReadingCheck([f]).mismatch(line)) == wrong

@@ -64,7 +64,7 @@ function DetailList({ detail }: { detail: { [k: string]: unknown } }) {
 }
 
 export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpenFile: (id: string, name: string) => void }) {
-  const { memberById } = useApp();
+  const { memberById, status } = useApp();
   const member = memberById(record.member_id);
   const value = recordValue(record);
   const discuss = isDiscuss(record.flag);
@@ -164,7 +164,7 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
             {page ? `Open page ${page} of the original` : "Open the original"}
           </Button>
         ) : null}
-        {record.kind === "lab" || record.kind === "vital" ? (
+        {!record.held && (record.kind === "lab" || record.kind === "vital") ? (
           <Button
             variant="quiet"
             icon="trend"
@@ -173,13 +173,13 @@ export function RecordView({ record, onOpenFile }: { record: HealthRecord; onOpe
             See the trend
           </Button>
         ) : null}
-        <Button
+        {status.ready && !record.held && <Button
           variant="quiet"
           icon="ask"
           onClick={() => askHaven(record.member_id, `What does this ${record.title} ${record.kind === "lab" ? "result" : "record"}${record.occurred_at ? ` from ${longDate(record.occurred_at)}` : ""} mean?`, record.kind === "lab" ? [record.id] : [], record.kind === "lab")}
         >
           Ask about this
-        </Button>
+        </Button>}
       </div>
       {record.held ? null : <RecordActions record={record} />}
     </div>

@@ -6,7 +6,7 @@ import type { LabPoint, LabSeries } from "../api/types";
 import { useApp } from "../app/state";
 import { isDiscuss, longDate, plural } from "../lib/format";
 import { change, flagLabel, historyCaution, labDates, matchLab, measured, readiness, readingIds, reference, reviewRows, revisionLabel, varyingRanges, visitQuestion, when, type Reading } from "../lib/labs";
-import { askHaven, href } from "../lib/router";
+import { askHaven, COMPARE_READINGS, href } from "../lib/router";
 import { RangeBar, Sparkline, TrendChart } from "./Charts";
 import { Icon } from "./Icon";
 import { Button, Notice } from "./ui";
@@ -245,6 +245,9 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
             <Button type="submit" variant="primary" icon="ask">Ask Haven</Button>
           </form>}
           <div className="report-action">
+            {ids.length > 1 && <Button size="sm" icon="health" onClick={() => askHaven(memberId, COMPARE_READINGS, ids)}>
+              Compare readings
+            </Button>}
             <Button size="sm" icon="print" onClick={() => setReport(true)}>Prepare a report</Button>
             <span>Print, PDF, CSV or FHIR</span>
           </div>
@@ -252,7 +255,7 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
             currentIds={selected.flatMap(r => r.point.record_id ? [r.point.record_id] : [])} close={() => setReport(false)} />}
         </div>
       ) : (
-        <p className="lab-review-hint">Open a test to see its sources. Select up to eight readings to {status.ready && "ask a question or "}prepare a report.</p>
+        <p className="lab-review-hint">Open a test to see its sources. Select up to eight readings to compare them or prepare a report.</p>
       )}
       {visible.length > 0 ? (
         <div className="review-table">

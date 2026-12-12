@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from haven.contracts import LabPoint, LabSeries, Member, Record, SourceRef, Vault
+from haven.contracts import LabEvidence, LabPoint, LabSeries, Member, Record, SourceRef, Vault
 from haven.errors import HavenError
 from haven.knowledge import calculators as calc
 from haven.knowledge import labs
@@ -43,6 +43,7 @@ class Aliases:
     terms: dict[str, set[str]] = field(default_factory=dict)  # alias -> words that name its fact
     status: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)  # alias -> (status, ended_at)
     owner: dict[str, str] = field(default_factory=dict)  # alias -> member_id of the record
+    readings: dict[str, LabEvidence] = field(default_factory=dict)
     _by_record: dict[str, str] = field(default_factory=dict)
     _by_ref: dict[str, str] = field(default_factory=dict)
 
@@ -381,6 +382,31 @@ def _comparable_tail(series: LabSeries) -> tuple[list[LabPoint], str | None]:
     return list(reversed(points)), reason
 
 
+def comparison_caution(s: LabSeries, points: list[LabPoint]) -> str | None:
+    if any(p.revision for p in points):
+        return "Check the latest version of each report before comparing these results."
+    if any(not p.date for p in points):
+        return "A test date is missing."
+    if any(p.value is None for p in points):
+        return "A result is in words or includes a limit. It cannot be plotted as an exact number."
+    if not s.unit:
+        return "The unit is missing."
+    if len(points) < 2:
+        return "Only one reading is available here."
+    _, reason = _comparable_tail(s.model_copy(update={"points": points, "latest": points[-1]}))
+    return reason
+
+
+def reading_snapshot(s: LabSeries, p: LabPoint, *, comparable: bool, calculated: bool = False) -> LabEvidence:
+    return LabEvidence(
+        key=s.key, title=s.title, value=p.value, text=p.text,
+        unit=(s.display_unit or s.unit) if p.value is not None else p.original_unit,
+        original_unit=p.original_unit, original_value=p.original_value,
+        flag=p.flag, ref_low=p.ref_low, ref_high=p.ref_high, ref_text=p.ref_text, range_source=p.range_source,
+        revision=p.revision, comparable=comparable, calculated=calculated,
+    )
+
+
 def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
              age_years: float | None, units: str = "us") -> LabFact | None:
     """One result line with a code-computed flag, the range in words and the trend."""
@@ -404,6 +430,8 @@ def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
     name = (labs.display_name(lab_def.key) if lab_def else None) or series.title
     when = long_date(latest.date) or "date unknown"
     alias = aliases.record(rec, label=f"{name}, {when}")
+    if rec.kind == "lab" and latest.value2 is None:
+        aliases.readings[alias] = reading_snapshot(series, latest, comparable=False)
     if latest.value is None:
         if not latest.text:
             return None
@@ -471,6 +499,10 @@ def lab_fact(series: LabSeries, member: Member, aliases: Aliases, vault: Vault,
             if previous.member_id != member.id or previous.held:
                 return None
             previous_alias = aliases.record(previous, label=f"{name}, {long_date(pts[-2].date)}")
+            if alias in aliases.readings and previous.kind == "lab":
+                can_compare = bool(unit)
+                aliases.readings[alias].comparable = can_compare
+                aliases.readings[previous_alias] = reading_snapshot(series, pts[-2], comparable=can_compare)
         shown_pts = pts if len(pts) <= 5 else [pts[0], *pts[-3:]]
         if value2 is not None:
             earlier = ", ".join(f"{_fmt(p.value)}/{_fmt(p.value2)} on {long_date(p.date)}"
@@ -792,7 +824,9 @@ def build_context(vault: Vault, member_id: str | None, question: str, *,
         if names:
             lines.append(f"FAMILY: {names}.")
         # The person the question names gets the full section; everyone else a brief one.
-        named = _named_member(question, open_members)
+        from haven.brain.subject import resolve
+        target = resolve(question, everyone)
+        named = target if isinstance(target, Member) and target in open_members else None
         for m in ([named] if named else []) + [m for m in open_members if m is not named]:
             part, f, _ = _member_section(vault, m, question, aliases, budget,
                                          detail="full" if m is named else "brief", today=today,
@@ -835,14 +869,3 @@ def _cutoff_numbers(facts: list[LabFact]) -> set[str]:
             if v is not None:
                 out.add(norm_number(str(v)))
     return out
-
-
-def _named_member(question: str, members: list[Member]) -> Member | None:
-    q = question.lower()
-    for m in members:
-        first = m.name.split()[0].lower()
-        if re.search(rf"\b{re.escape(first)}(?:'s)?\b", q):
-            return m
-        if m.relation and re.search(rf"\b(?:my|our) {re.escape(m.relation.lower())}\b", q):
-            return m
-    return None

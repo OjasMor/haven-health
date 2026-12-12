@@ -5,7 +5,9 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type { AnswerCard, Care, Emergency, SecondLook, SourceRef } from "../api/types";
 import { useApp } from "../app/state";
 import { cleanStreaming, parseMarkdown, splitSections, type Block, type Inline } from "../lib/markdown";
-import { monthYearShort, shortDate } from "../lib/format";
+import { shortDate } from "../lib/format";
+import { sourceLabel } from "../lib/evidence";
+import { AnswerEvidence } from "./AnswerEvidence";
 import { Icon, KIND_ICON } from "./Icon";
 import { Button, Dialog } from "./ui";
 import { VisitQuestions } from "./VisitQuestions";
@@ -19,13 +21,13 @@ export interface ChipContext {
 
 function chipLabel(ctx: ChipContext, source: "record" | "ref", id: string): { label: string; kind: string; date?: string | null } {
   const s = ctx.sources.find((x) => (source === "record" ? x.record_id === id : x.reference_id === id));
-  if (s) return { label: s.label, kind: s.kind ?? (source === "ref" ? "reference" : "record"), date: s.date };
+  if (s) return { label: sourceLabel(s), kind: s.kind ?? (source === "ref" ? "reference" : "record"), date: s.date };
   return { label: source === "ref" ? "Reference" : "A record", kind: source === "ref" ? "reference" : "document" };
 }
 
 export function SourceChip({ source, id, ctx }: { source: "record" | "ref"; id: string; ctx: ChipContext }) {
   const c = chipLabel(ctx, source, id);
-  const date = c.date ? monthYearShort(c.date) : "";
+  const date = c.date ? shortDate(c.date) : "";
   return (
     <button
       type="button"
@@ -148,6 +150,7 @@ export function AnswerBody({ md, ctx, streaming, quietRecords }: { md: string; c
             <Icon name="records" size={16} />
             What your records show
           </h3>
+          <AnswerEvidence ctx={ctx} />
           <Markdown md={s.records} ctx={ctx} />
         </section>
       ) : null}
@@ -193,7 +196,7 @@ export function AnswerSources({ ctx, model, look }: {
         {sources.map((s, i) => (
           <li key={i}>
             <button type="button" onClick={() => ctx.onOpen(s.record_id ? "record" : "ref", (s.record_id ?? s.reference_id)!, s.label)}>
-              {s.label}
+              {sourceLabel(s)}
               {s.date ? <span className="soft"> {shortDate(s.date)}</span> : null}
             </button>
           </li>

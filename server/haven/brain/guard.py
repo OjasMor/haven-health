@@ -231,10 +231,43 @@ _ATTRIBUTED_USE = re.compile(
     r"(?:(?:which|that)\s+)?(?:you|he|she|they)\s+"
     r"(?:(?:are|were|is|was|have|has|had|been|currently|still|now|already|previously)\s+){0,4}"
     r"(?:takes?|took|taken|taking|using|used|started|stopped|began)\b"
-    rf"|\b(?:your|her|his|their) (?:daily |prescribed )?{_DRUG} "
+    rf"|\b(?:your|her|his|their) (?:daily |prescribed |current )?(?:{_DRUG}|treatment|therapy) "
     r"(?:(?:tablets?|pills?|supplements?|treatment|therapy) )?"
     r"(?:(?:may|might|could|is|are|has|have|been|be|clearly|seems? to be|appears? to be) ){1,5}"
     r"(?:helping|working|helped|worked|corrected|lowered|improved)\b", re.I)
+_RESPONSE_TO_MEDICINE = re.compile(
+    r"\b(?:improv(?:ed|ing|ement)|resolv(?:ed|ing)|getting better|recover(?:ed|ing|y)|"
+    r"came down|went up|normaliz(?:ed|ing)|return(?:ed|ing) to normal)\s+"
+    r"(?:with|due to|thanks to|because of|in response to|after (?:starting|taking))\s+"
+    rf"(?:(?:your|her|his|their|the|a|daily|weekly|prescribed|oral|regular)\s+){{0,4}}{_DRUG}\b"
+    r"(?! (?:stores|level|levels|deficiency|intake in food)\b)", re.I)
+
+# A value inside a reference interval cannot establish recovery or overall health.
+# https://medlineplus.gov/lab-tests/how-to-understand-your-lab-results/
+_RECOVERY = re.compile(
+    r"\b(?:normal|in range|within (?:the |a )?(?:usual |normal |reference )?range)\b"
+    r"[^.!?;]{0,105}\b(?:sign that|proves?|confirms?|shows?|means?|meaning|so)\b"
+    r"[^.!?;]{0,54}\b(?:healthy|fine|improving|recovered|recovering|better|resolved|cured)\b", re.I)
+_UNCERTAIN = re.compile(
+    r"\b(?:cannot|can['’]t|may not|does not|doesn['’]t|do not|don['’]t|whether|not necessarily|if)\b", re.I)
+_RECOVERY_NOTE = ("A result in range can’t tell us on its own whether a condition has improved "
+                  "or what caused a change. Your clinician can interpret it alongside symptoms and earlier tests.")
+
+# Do not advise waiting for a routine visit with acute warning signs.
+# https://medlineplus.gov/ency/article/001927.htm
+# https://www.nhs.uk/symptoms/shortness-of-breath/
+_ACUTE = re.compile(r"\b(?:shortness of breath|(?:hard|difficult|unable) to breathe|"
+                    r"(?:difficulty|trouble) breathing|chest (?:pain|pressure|tightness)|"
+                    r"slurred speech|sudden confusion|loss of consciousness)\b", re.I)
+_DEFER = re.compile(
+    r"\b(?:next (?:routine |regular |annual |scheduled )?(?:check[ -]?up|visit|appointment)|"
+    r"routine (?:visit|appointment|check[ -]?up)|(?:can |should )?wait (?:until|a few days|and see)|"
+    r"bring (?:it|this|them) up later|no (?:need|reason) (?:to seek|for) (?:urgent|immediate))\b", re.I)
+_DONT_WAIT = re.compile(r"\b(?:do not|don['’]t|never|should not|shouldn['’]t|cannot|can['’]t) (?:just )?wait\b", re.I)
+_ACUTE_NOTE = ("Get urgent help for new or worsening symptoms like these. For severe trouble breathing, "
+               "chest pressure or sudden confusion, call your local emergency number now.")
+
+
 _CONDITIONAL_USE = re.compile(r"\b(?:if|whether|unless|in case|assuming|anyone who|people who)\b[^.,;!?]{0,65}$", re.I)
 _USE_NOTE = ("A prescription in a record can’t tell us what’s being taken now or what was taken "
              "on the test date. Check the medicine and timing with your clinician.")
@@ -242,6 +275,8 @@ _USE_NOTE = ("A prescription in a record can’t tell us what’s being taken no
 
 def result_caution(sentence: str) -> str | None:
     plain = _readable(sentence)
+    if _ACUTE.search(plain) and _DEFER.search(plain) and not _DONT_WAIT.search(plain):
+        return _ACUTE_NOTE
     if _TARGET.search(plain):
         return _TARGET_NOTE
     if _CAPACITY.search(plain):
@@ -249,7 +284,9 @@ def result_caution(sentence: str) -> str | None:
     if _HB_COUNT.search(plain):
         return _HB_NOTE
     if not plain.endswith("?"):
-        for pattern in (_CURRENT_USE, _ATTRIBUTED_USE):
+        if _RECOVERY.search(plain) and not _UNCERTAIN.search(plain):
+            return _RECOVERY_NOTE
+        for pattern in (_CURRENT_USE, _ATTRIBUTED_USE, _RESPONSE_TO_MEDICINE):
             for match in pattern.finditer(plain):
                 if not _CONDITIONAL_USE.search(plain[:match.start()]):
                     return _USE_NOTE

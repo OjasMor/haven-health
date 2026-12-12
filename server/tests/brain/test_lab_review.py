@@ -435,3 +435,156 @@ def test_check_the_source_before_comparing_revised_reports(family, revision):
     assert revision in build(ctx, "Ferritin", a, "result")
     selected = ground_selection(ctx, v, a, [first, last])
     assert revision in selected and "second reading is" not in selected
+
+
+
+@pytest.mark.parametrize("question, keys", [
+    ("How have my ferritin and hemoglobin changed together?", ["ferritin", "hemoglobin"]),
+    ("Compare A1c, LDL, and TSH", ["hba1c", "ldl", "tsh"]),
+    ("  Show me my glucose history? ", ["glucose"]),
+    ("How did my eGFR change?", ["egfr"]),
+    ("Chart 2276-4 VS hgb", ["ferritin", "hemoglobin"]),
+    ("My hemoglobin results over time", ["hemoglobin"]),
+    ("triglycerides trends", ["triglycerides"]),
+    ("What was my last HDL level?", ["hdl"]),
+    ("Plot my ferritin", ["ferritin"]),
+    ("List my ALT results", ["alt"]),
+    ("Compare ferritin and my breathing today", []),
+    ("Compare WBC and LDL. How worried should I be?", []),
+    ("Compare ferritin and hemoglobin since 2024", []),
+    ("Compare neutrophils", []),  # fraction or absolute?
+    ("Show my LDL history, I just passed out", []),
+    ("What does my eGFR mean?", []),
+    ("My chest hurts. Show my WBC history", []),
+    ("Compare ferritin, glucose, A1c and cholesterol", []),
+])
+def test_complete_history_questions_only(question, keys):
+    from haven.brain.comparison import requested
+    assert requested(question) == keys
+
+
+async def history(vault, person, question, ids=None, client=None):
+    chat = build_brain(vault, FakeModelManager(doctor=client) if client else None)
+    c = vault.create_conversation(ConversationCreate(member_id=person.id))
+    events = [e async for e in chat.answer(c.id, question, member_id=person.id, lab_ids=ids or [])]
+    assert events[-1].event == "done", events[-1]
+    msg = vault.get_conversation(c.id).messages[-1]
+    assert msg.role == "assistant"
+    assert msg.content == "".join(e.data.text for e in events if e.event == "token").strip()
+    return msg
+
+
+async def test_dated_history_cites_every_point_without_loading_a_model(family):
+    v, a, b = family
+    for i, (f, h) in enumerate([(34, 13.1), (18, 12.4), (11, 11.6), (24, 12.5), (38, 13)]):
+        when = f"202{i}-07-02"
+        add(v, a, when, f, ref_low=15+i, ref_high=155, provider="A private hospital")
+        add(v, a, when, h, "Hemoglobin", "g/dL")
+    add(v, a, "2025-01-01", 444, held=True)
+    add(v, b, "2026-01-01", 555)
+    client = FakeModelClient()
+    msg = await history(v, a, "How have my ferritin and hemoglobin changed together?", client=client)
+    assert not client.calls and not msg.model
+    assert "Both readings fell to their lowest values shown on July 2, 2022, then rose" in msg.content
+    assert "on July 2, 2024" in msg.content and "than on July 2, 2023" in msg.content
+    assert "0.5 g/dL higher" in msg.content
+    assert "14 ng/mL higher" in msg.content
+    assert not any(word in msg.model_dump_json() for word in ["444 ng/mL", "555 ng/mL", "A private hospital"])
+    points = [s for s in msg.sources if s.reading]
+    assert len(points) == len({s.record_id for s in points}) == 10
+    assert all(s.reading.comparable and s.reading.calculated for s in points)
+    assert [s.reading.ref_low for s in points[:5]] == [15, 16, 17, 18, 19]
+    assert [s.reading.value for s in points[5:]] == [13.1, 12.4, 11.6, 12.5, 13]
+    assert any(s.reference_id == "guide:ferritin-blood-test" for s in msg.sources)
+    assert len([s for s in msg.sources if s.visit_question and s.visit_question in msg.content]) == 2
+
+
+async def test_comparison_only_uses_common_dates_and_never_fills_gaps(family):
+    v, a, _ = family
+    for y, f in [(2021, 44), (2023, 19), (2025, 50)]:
+        add(v, a, f"{y}-02-01", f)
+    for y, h in [(2021, 9), (2022, 10), (2023, 12), (2024, 14)]:
+        add(v, a, f"{y}-02-01", h, "Hemoglobin", "g/dL")
+    msg = await history(v, a, "Compare my ferritin & Hgb")
+    assert "From February 1, 2021 to February 1, 2023, the two numbers moved in opposite directions" in msg.content
+    assert len([s for s in msg.sources if s.reading]) == 7
+    add(v, a, "2021-02-01", 50, "Glucose", "mg/dL")
+    add(v, a, "2021-03-01", 60, "Glucose", "mg/dL")
+    msg = await history(v, a, "Compare ferritin and glucose")
+    assert "fewer than two dates in common" in msg.content
+
+
+@pytest.mark.parametrize("options, reason", [
+    ({"provider": "Other"}, "different provider"),
+    ({"value_text": "<11"}, "limit"),
+    ({"occurred_at": None}, "date is missing"),
+    ({"occurred_at": "2025-06-10"}, "same day"),
+    ({"detail": {"fhir_status": "corrected"}}, "version"),
+])
+async def test_uncertain_comparison_preserves_readings_without_numeric_change(family, options, reason):
+    v, a, _ = family
+    add(v, a, "2025-06-10", 30, provider="One")
+    add(v, a, options.pop("occurred_at", "2024-01-01"), None if "value_text" in options else 18, **options)
+    msg = await history(v, a, "Compare ferritin")
+    assert reason in msg.content
+    assert "higher" not in msg.content and "lower" not in msg.content
+    points = [s.reading for s in msg.sources if s.reading]
+    assert len(points) == 2 and all(not p.comparable for p in points)
+
+
+async def test_history_limit_is_visible_and_selection_can_go_farther_back(family):
+    from haven.brain.comparison import SELECTED
+
+    v, a, _ = family
+    ids = [add(v, a, f"20{i:02}-03-01", 20+i).id for i in range(10)]
+    msg = await history(v, a, "Chart my ferritin")
+    assert "last 8" in msg.content
+    assert [s.record_id for s in msg.sources if s.reading] == ids[-8:]
+    msg = await history(v, a, SELECTED, ids[:2])
+    assert [s.record_id for s in msg.sources if s.reading] == ids[:2]
+    assert "1 ng/mL higher" in msg.content
+    assert "2009" not in msg.content
+
+
+async def test_model_answer_has_snapshots_only_for_cited_member_labs(family):
+    v, a, b = family
+    ids = [add(v, a, f"202{i}-01-01", i+25).id for i in range(3)]
+    add(v, b, "2022-01-01", 700)
+    for selected in [ids[:2], []]:
+        msg = await history(v, a, "What does my ferritin mean?", selected, FakeModelClient())
+        assert {s.record_id for s in msg.sources if s.reading} == set(selected or ids[-2:])
+        assert all(not s.reading.calculated for s in msg.sources if s.reading)
+
+
+
+@pytest.mark.parametrize("left, right, shape", [
+    ([12, 18, 14], [11, 16, 15], "highest"),
+    ([18, 12, 14], [16, 11, 15], "lowest"),
+    ([12, 18, 14], [15, 12, 15], None),
+    ([12, 18, 18], [11, 16, 15], None),
+    ([12, 18, 14, 11], [11, 16, 17, 15], None),
+    ([12, 18, 14, 19], [11, 16, 15, 20], None),
+])
+async def test_shared_low_and_high_require_a_single_matching_turn(family, left, right, shape):
+    v, a, _ = family
+    for i, (x, y) in enumerate(zip(left, right, strict=True)):
+        add(v, a, f"202{i}-01-04", x)
+        add(v, a, f"202{i}-01-04", y, "Hemoglobin", "g/dL")
+    answer = await history(v, a, "Compare ferritin and hemoglobin")
+    if shape:
+        assert f"their {shape} values shown on January 4, 2021" in answer.content
+    else:
+        assert "values shown on" not in answer.content
+
+
+async def test_history_handles_separate_units_missing_reports_and_critical_flag(family):
+    v, a, _ = family
+    add(v, a, "2024-03-04", 17, "Glucose", None)
+    add(v, a, "2025-03-04", 82, "Glucose", "mg/dL")
+    add(v, a, "2025-04-20", None, "Ferritin", "ng/mL", value_text="<3", flag="critical_low")
+    for request in ["Compare glucose", "My TSH history", "Compare ferritin and TSH"]:
+        msg = await history(v, a, request)
+        assert not msg.sources and "Open Health" in msg.content
+    msg = await history(v, a, "What is my latest ferritin result?")
+    assert "<3 ng/mL" in msg.content and "marked critical" in msg.content
+    assert not msg.sources[0].reading.comparable and msg.sources[0].reading.value is None

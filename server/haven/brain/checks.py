@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from haven.brain.context import LabFact, long_date, month_year, norm_number
+from haven.brain.context import LabFact, difference, long_date, month_year, norm_number
 
 UNITS = (
     r"mg/dl|mg/l|g/dl|g/l|mmol/l|umol/l|µmol/l|nmol/l|pmol/l|ng/ml|ng/dl|pg/ml|ug/dl|µg/dl|"
@@ -208,10 +208,44 @@ def _clause_after(text: str) -> str:
     return out[:90]
 
 
+_POSSESSIVE = re.compile(r"(?<!\w)([\w-]+(?:'[\w-]+)*)'s\b", re.I)
+
+
+class _Owners:
+    """Resolve a written name, never a pronoun, to the chart it can support."""
+
+    def __init__(self, facts: list[LabFact], people: tuple[str, ...] = ()):
+        self.names: dict[str, set[str]] = {}
+        for person in {*people, *(f.member_name for f in facts)}:
+            for part in self._key(person).split():
+                self.names.setdefault(part, set()).add(person)
+
+    @staticmethod
+    def _key(text: str) -> str:
+        return " ".join(text.casefold().replace("’", "'").split())
+
+    def named(self, prefix: str) -> set[str] | None:
+        """None for an unnamed claim, an empty set for a shared name."""
+        if "'s" not in prefix.lower() and "’s" not in prefix.lower():
+            return None
+        text = self._key(prefix)
+        names = list(_POSSESSIVE.finditer(text))
+        if not names or not (possible := self.names.get(names[-1][1])):
+            return None
+        if len(possible) == 1:
+            return possible
+        # A last name alone is often shared. Try the complete name before
+        # deciding that a value or trend has no unambiguous subject.
+        end = text[:names[-1].end(1)]
+        exact = {n for n in possible if end == self._key(n) or end.endswith(" " + self._key(n))}
+        return exact if len(exact) == 1 else set()
+
+
 def direction_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
     """A flagged result described the wrong way round, in the words right after its value."""
     out: list[Mismatch] = []
     text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]", "", answer)
+    owners = _Owners(facts) if len(facts) > 1 else None
     for sent in _sentences(text):
         if sent.rstrip(" *_)\"'").endswith("?"):
             continue
@@ -220,6 +254,10 @@ def direction_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
                 continue
             value = norm_number(str(f.value))
             for m in re.finditer(rf"(?<![\d.]){re.escape(value)}(?![\d])", sent):
+                if owners:
+                    named = owners.named(sent[:m.start()])
+                    if named and f.member_name not in named:
+                        continue
                 after = _clause_after(sent[m.end(): m.end() + 140])
                 high = f.flag in ("high", "critical_high")
                 pattern = _SAYS_FINE if high else _SAYS_HIGH
@@ -247,12 +285,37 @@ _SAYS_FALLING = re.compile(r"\b(?:steady|steadily|consistent(?:ly)?|continu(?:ou
 
 _SAYS_MIXED = re.compile(r"\b(?:up and down|down and up|fluctuat\w*|bounc\w* around|"
                          r"(?:has |have )?varied|all over the place|ups and downs)\b", re.I)
+_POSSIBLE_VARIATION = re.compile(
+    r"\b(?:can|could|may|might)\s+(?:(?:also|sometimes|naturally|often|normally)\s+){0,2}"
+    r"(?:cause\s+(?:[\w-]+\s+){1,6}to\s+)?(?:fluctuate|go up and down)\b", re.I)
 _SAYS_FLAT = re.compile(r"\b(?:(?:has |have )?(?:been|remained|stayed|held)\s+(?:fairly |quite |very |pretty )?"
                         r"(?:stable|steady|flat|unchanged|(?:about |roughly )?the same|consistent))\b"
                         r"(?!\s+(?:\w+\s+)?(?:increas|ris|climb|decreas|declin|fall|drop))", re.I)
 
 
-def shape_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
+_UP_TREND = re.compile(r"\b(?:(?:upwards?|rising|increasing) trend|trending (?:up(?:wards?)?|higher))\b", re.I)
+_DOWN_TREND = re.compile(r"\b(?:(?:downwards?|falling|decreasing|declining) trend|trending (?:down(?:wards?)?|lower))\b", re.I)
+_TREND_CONDITION = re.compile(
+    r"\b(?:no|not|never|without|isn['’]t|hasn['’]t|don['’]t|doesn['’]t|if|whether|hypothetical)\b|"
+    r"\b(?:an?|any) \w+ trend .{0,58}\b(?:can|could|may|might|would)\b", re.I)
+_SINCE = re.compile(r"\bsince\s+(\d{4}(?:-\d\d-\d\d)?|[a-z]{3,9} (?:\d{1,2},? )?\d{4})\b", re.I)
+
+
+def _trend_values(fact: LabFact, sentence: str) -> list[float]:
+    """A rebound can be a rise since the low point, even if it isn't one over the whole history."""
+    start = _SINCE.search(sentence)
+    if start:
+        stated = start[1].lower().replace(",", "")
+        for index, (day, _) in enumerate(fact.points):
+            if day and stated in (day, day[:4], month_year(day).lower(), long_date(day).lower().replace(",", "")):
+                return [value for _, value in fact.points[index:]]
+        return []  # no identifiable baseline for this description
+    if re.search(r"\b(?:recent(?:ly)?|last (?:two|2)|past (?:week|month|year)|lately|short.term)\b", sentence, re.I):
+        return []  # do not judge a partial history against the whole series
+    return [value for _, value in fact.points]
+
+
+def shape_mismatches(answer: str, facts: list[LabFact], owners: _Owners | None = None) -> list[Mismatch]:
     """A trend described in words that contradict the shape code found: vitamin D 26, 21,
     19, 31, 38 is not a "steady increase", and creatinine that only rose did not "go up and
     down" (QA pass 5)."""
@@ -260,28 +323,52 @@ def shape_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
 
     out: list[Mismatch] = []
     text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]", "", answer)
+    text = re.sub(r"[*_`]", "", text)
     # A new subject in a subordinate clause can describe a different test
     # ("blood pressure conditions, as her kidney function has been declining").
     clauses = re.compile(r";|,\s+(?:as|while|because|whereas|although)\s+(?!it\b|this\b)", re.I)
     for sent in (clause for s in _sentences(text) for clause in clauses.split(s)):
+        if sent.endswith("?") or _TREND_CONDITION.search(sent):
+            continue
+        rising = bool(_SAYS_RISING.search(sent) or _UP_TREND.search(sent))
+        falling = bool(_SAYS_FALLING.search(sent) or _DOWN_TREND.search(sent))
+        # "LDL can fluctuate" is educational. Still check a personal
+        # assertion in the same sentence, even if it follows that phrase.
+        mixed = _SAYS_MIXED.search(_POSSIBLE_VARIATION.sub("", sent))
+        flat = _SAYS_FLAT.search(sent)
+        if not (rising or falling or mixed or flat) or rising and falling:
+            continue
         low = sent.lower()
+        owners = owners or _Owners(facts)
         for f in facts:
-            if len(f.points) < 3:
+            if len(f.points) < 2:
                 continue
             names = {f.name.lower(), f.key.replace("_", " ").lower()}
             if f.key == "hba1c":
                 names.add("a1c")
             # "hemoglobin A1c" is not a result for "hemoglobin". Match terms
             # as complete words ("iron" in "environment" isn't a test either).
-            if not any(n and re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)" +
-                                       (r"(?![\s-]+a1c\b)" if n == "hemoglobin" else ""), low)
-                       for n in names):
+            labels = [re.escape(n) + (r"(?![\s-]+a1c\b)" if n == "hemoglobin" else "")
+                      for n in names if n]
+            label = re.search(r"(?<!\w)(?:" + "|".join(labels) + r")(?!\w)", low) if labels else None
+            if not label:
                 continue
-            shape = trend_shape([v for _, v in f.points])
-            if ((_SAYS_RISING.search(sent) and shape != "rising")
-                    or (_SAYS_FALLING.search(sent) and shape != "falling")
-                    or (_SAYS_MIXED.search(sent) and shape in ("rising", "falling", "steady"))
-                    or (_SAYS_FLAT.search(sent) and shape in ("rising", "falling", "up_down", "down_up"))):
+            named = owners.named(sent[:label.start()])
+            if named is not None and f.member_name not in named:
+                if not any(other.key == f.key and other.member_name in named and len(other.points) >= 2
+                           for other in facts):
+                    out.append(Mismatch(f.name, sent[:200]))
+                continue
+            values = _trend_values(f, sent)
+            if len(values) < 2:
+                continue
+            if len(values) == 2:
+                shape = "rising" if values[1] > values[0] else "falling" if values[1] < values[0] else "steady"
+            else:
+                shape = trend_shape(values)
+            if ((rising and shape != "rising") or (falling and shape != "falling")
+                    or (mixed and shape in ("rising", "falling", "steady"))
+                    or (flat and shape in ("rising", "falling", "up_down", "down_up"))):
                 out.append(Mismatch(f.name, sent[:200]))
     return out
 
@@ -344,16 +431,101 @@ _PRESSURE = re.compile(
     r"(?:(?:now|at|about|around|approximately)\s+){0,2}"
     r"(?P<first>\d{2,3}(?:\.\d+)?)(?:\s*(?:/|over)\s*(?P<second>\d{2,3}(?:\.\d+)?))?(?!\d)"
     rf"\s*(?P<unit>mm\s*hg|{UNITS})?\b", re.I)
-_WHEN = re.compile(
-    r"^\s*(?:on|in|from)\s+(\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|"
-    r"August|September|October|November|December)\s+(?:\d{1,2},?\s+)?\d{4})\b", re.I)
+_DATE = (r"\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|"
+         r"August|September|October|November|December)\s+(?:\d{1,2},?\s+)?\d{4}")
+_WHEN = re.compile(rf"^\s*(?:on|in|from)\s+({_DATE})\b", re.I)
 
 
-def _same_date(iso: str, stated: re.Match[str] | None) -> bool:
+def _same_date(iso: str, stated: re.Match[str] | str | None) -> bool:
     if not stated:
         return True
-    text = " ".join(stated[1].lower().replace(",", "").split())
+    words = stated if isinstance(stated, str) else stated[1]
+    text = " ".join(words.lower().replace(",", "").split())
     return text in (iso, long_date(iso).lower().replace(",", ""), month_year(iso).lower())
+
+
+# Scope a difference to its own interval. A model can quote a perfectly valid
+# number from the latest pair while attaching it to an earlier result.
+_CHANGE_HEAD = (r"\s+(?:(?:test|reading|result|value|level)\s+){0,2}"
+                r"(?:(?:has|had|have)\s+)?(?P<verb>rose|risen|increased|climbed|went up|gone up|"
+                r"fell|fallen|decreased|dropped|went down|gone down|changed)\s+")
+_QUANTITY = r"\d+(?:,\d{3})*(?:\.\d+)?"
+_EXPLICIT_CHANGE = re.compile(
+    rf"{_CHANGE_HEAD}from\s+(?P<old>{_QUANTITY})(?:\s*(?P<old_unit>{UNITS}))?"
+    rf"(?:\s+(?:on|in)\s+(?P<first>{_DATE}))?\s+to\s+(?P<new>{_QUANTITY})(?![\d.,]\d)"
+    rf"(?:\s*(?P<new_unit>{UNITS})(?![a-z]))?(?:\s+(?:on|in)\s+(?P<last>{_DATE}))?", re.I)
+_AMOUNT = rf"(?P<amount>{_QUANTITY})(?:\s*(?P<units>percentage points?|points?|{UNITS}))?"
+_BASELINE = (rf"\s+(?:than|since|from|compared (?:to|with))\s+(?:(?P<day>{_DATE})|"
+             r"(?:(?:the|your|his|her|their|our|its|my)\s+)?(?:last|previous|prior|preceding)"
+             r"\s+(?:result|measurement|level|reading|value|test|check))\b")
+_MOVED = re.compile(rf"{_CHANGE_HEAD}(?:by\s+)?{_AMOUNT}{_BASELINE}", re.I)
+_RELATIVE = re.compile(rf"^\s*,?\s*(?:which (?:is|was) |that's |that is |a difference of )?"
+                       rf"{_AMOUNT}\s+(?P<verb>higher|lower|more|less){_BASELINE}", re.I)
+_FALL = {"fell", "fallen", "decreased", "dropped", "went down", "gone down", "lower", "less"}
+
+
+def _direction_fits(verb: str, delta: float) -> bool:
+    if verb.casefold() == "changed":
+        return delta != 0
+    return delta < 0 if verb.casefold() in _FALL else delta > 0
+
+
+def _pair_fits(f: LabFact, claim: re.Match[str]) -> bool:
+    """Both endpoints must belong to this series in the stated chronological order."""
+    from haven.knowledge import labs
+
+    before = claim["old_unit"] or claim["new_unit"] or ""
+    after = claim["new_unit"] or claim["old_unit"] or ""
+    if any(u and labs.normalise_unit(u) != labs.normalise_unit(f.unit) for u in (before, after)):
+        return False
+    old, new = (float(claim[k].replace(",", "")) for k in ("old", "new"))
+    if not _direction_fits(claim["verb"], new - old):
+        return False
+    first = None
+    for day, value in f.points:
+        if first and first < day and value == new and _same_date(day, claim["last"]):
+            return True
+        if day and value == old and _same_date(day, claim["first"]):
+            first = day
+    return False
+
+
+def _change_fits(f: LabFact, claim: re.Match[str], end: re.Match[str] | None = None,
+                 endpoint: float | None = None) -> bool:
+    """An explicit previous result is the one immediately before the named measurement."""
+    from haven.knowledge import labs
+
+    if len(f.points) < 2:
+        return False
+    if end or endpoint is not None:
+        ends = [i for i, (d, v) in enumerate(f.points)
+                if _same_date(d, end) and (endpoint is None or endpoint == v)]
+    else:
+        ends = [len(f.points) - 1]
+    if len(ends) != 1 or ends[0] == 0:
+        return False
+    i = ends[0]
+    starts = [j for j, (d, _) in enumerate(f.points[:i]) if _same_date(d, claim["day"])] if claim["day"] else [i - 1]
+    if len(starts) != 1:
+        return False
+    j = starts[0]
+    day, new = f.points[i]
+    earlier, old = f.points[j]
+    if not earlier or earlier >= day:
+        return False
+    delta = difference(new, old)
+    if not _direction_fits(claim["verb"], delta):
+        return False
+    unit = (claim["units"] or "").lower()
+    raw = claim["amount"].replace(",", "")
+    if unit == "%":
+        return bool(old) and round(100 * abs(delta / old), len(raw.partition(".")[2])) == float(raw)
+    if unit.startswith("percentage point"):
+        if f.unit != "%":
+            return False
+    elif unit and unit not in {"point", "points"} and labs.normalise_unit(unit) != labs.normalise_unit(f.unit):
+        return False
+    return abs(delta) == float(raw)
 
 
 class ReadingCheck:
@@ -369,12 +541,10 @@ class ReadingCheck:
 
         # A named claim in a family answer must match that person's own
         # chart. Do not assign pronouns on the basis of sex or a name.
-        self.owners: dict[str, set[str]] = {}
-        for person in {*people, *(f.member_name for f in facts)}:
-            for token in person.casefold().split():
-                self.owners.setdefault(token, set()).add(person)
+        self.owners = _Owners(facts, people)
         self.by_name: dict[str, list[LabFact]] = {}
         self.pressures = [f for f in facts if f.value2 is not None]
+        self.trends = [f for f in facts if f.value2 is None and len(f.points) >= 2]
         for fact in facts:
             if fact.value2 is not None:  # paired pressures have their own syntax
                 continue
@@ -397,8 +567,7 @@ class ReadingCheck:
             if not part and not match["second"]:
                 continue  # e.g. "your blood pressure was 5 points higher"
             facts = self.pressures
-            who = re.match(r"([\w-]+)['’]s\b", subject.group(), re.I)
-            if who and (owners := self.owners.get(who[1].casefold())):
+            if (owners := self.owners.named(prefix)) is not None:
                 facts = [f for f in facts if f.member_name in owners]
             latest = bool(_LATEST.search(subject.group() + match.group()))
             when = _WHEN.match(sentence[match.end():])
@@ -430,6 +599,8 @@ class ReadingCheck:
         return None
 
     def mismatch(self, text: str) -> Mismatch | None:
+        if self.trends and (issues := shape_mismatches(text, self.trends, self.owners)):
+            return issues[0]
         if (self.pattern is None and not self.pressures) or not re.search(r"\d", text):
             return None
         text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]|[*_\x60]", "", text)
@@ -442,26 +613,40 @@ class ReadingCheck:
                 prefix = sentence[max(0, name.start() - 72):name.start()]
                 subject = _PERSONAL.search(prefix)
                 match = _MEASURED.match(sentence, name.end())
-                if not subject or not match or _HYPOTHETICAL.search(prefix):
+                if _HYPOTHETICAL.search(prefix):
                     continue
-                tail = sentence[match.end():]
-                if re.match(r"\s*(?:to\s+\d|or (?:higher|lower|more|less)|years?|days?|weeks?|months?)\b", tail, re.I):
+                tail = sentence[match.end():] if match else ""
+                date = _WHEN.match(tail)
+                if not subject and not date:
                     continue
                 facts = self.by_name.get(name.group().casefold(), [])
-                who = re.match(r"([\w-]+)['’]s\b", subject.group(), re.I)
-                if who and (owners := self.owners.get(who[1].casefold())):
+                if subject and (owners := self.owners.named(prefix)) is not None:
                     facts = [f for f in facts if f.member_name in owners]
+                if not match:
+                    if not sentence.endswith("?"):
+                        change = _MOVED.match(sentence, name.end())
+                        pair = _EXPLICIT_CHANGE.match(sentence, name.end())
+                        if change and not any(_change_fits(f, change) for f in facts):
+                            return Mismatch(change["amount"], sentence[:200])
+                        if pair and not any(_pair_fits(f, pair) for f in facts):
+                            return Mismatch(pair["new"], sentence[:200])
+                    continue
+                if re.match(r"\s*(?:to\s+\d|or (?:higher|lower|more|less)|years?|days?|weeks?|months?)\b", tail, re.I):
+                    continue
                 value, unit = match.group("value"), match.group("unit") or ""
-                latest = bool(_LATEST.search(subject.group() + match.group()))
+                latest = bool(_LATEST.search((subject.group() if subject else "") + match.group()))
                 if latest and facts and all(f.date for f in facts):
                     newest: dict[str, str] = {}
                     for f in facts:
                         newest[f.member_name] = max(f.date, newest.get(f.member_name, ""))
                     facts = [f for f in facts if f.date == newest[f.member_name]]
-                date = _WHEN.match(tail)
                 supported = [f for f in facts if self._matches(f, value, unit, latest, date)]
                 if not supported:
                     return Mismatch(value, sentence[:200])
+                relative = _RELATIVE.match(tail[date.end():] if date else tail)
+                if relative and not any(_change_fits(f, relative, date, float(value.replace(",", "")))
+                                        for f in supported):
+                    return Mismatch(relative["amount"], sentence[:200])
                 # Compare directions only against this test, not another result
                 # with the same numeric value and an unrelated flag.
                 if all(direction_mismatches(sentence[name.start():], [f]) for f in supported):

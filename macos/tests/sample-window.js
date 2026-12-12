@@ -8,7 +8,7 @@ const until = async (selector) => {
   throw Error("Missing " + selector);
 };
 const call = (type) => window.webkit.messageHandlers.haven.postMessage({type});
-const status = await fetch("/api/status").then(r => r.json());
+const status = await fetch("./api/status").then(r => r.json());
 if (!status.sample) {
   const intro = await until(".welcome-intro");
   const start = [...intro.querySelectorAll("button")].find(b => b.textContent.includes("Explore a sample family"));

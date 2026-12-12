@@ -248,10 +248,12 @@ def test_rules_run_before_attachment_wait_without_storing_content_or_touching_a_
             data = {"content": "I can't breathe", "member_id": who}
             response = client.post("/api/ask/screen", json=data)
             assert response.status_code == 200
-            assert response.json()["level"] == "emergency"
-            assert response.json()["call"] == "911"
+            assert response.json()["emergency"]["level"] == "emergency"
+            assert response.json()["emergency"]["call"] == "911"
             assert "1988-" not in response.text and "Private note" not in response.text
-        assert client.post("/api/ask/screen", json={"content": "What is ferritin?"}).json() is None
+        assert client.post("/api/ask/screen", json={"content": "What is ferritin?"}).json() == {
+            "emergency": None, "confirm_profile": False,
+        }
         assert not v.list_conversations() and not doctor.calls
 
 
@@ -386,3 +388,74 @@ def test_same_birth_date_and_last_name_do_not_make_twins_interchangeable(househo
     assert decide([other], a, [a, b]).member.id == b.id
     assert decide([PatientHint(birth_date=a.birth_date)], a, [a, b]).kind == "unsure"
     assert decide([PatientHint(name="Ash Lake"), other], a, [a, b]).kind == "mixed"
+
+
+@pytest.mark.parametrize("name,phrase", [
+    ("Will", "Will my glucose go up?"),
+    ("May", "My labs from May are above the range."),
+    ("Rose", "Why do you think my glucose rose after dinner?"),
+    ("April", "What did my April report say?"),
+    ("Bill", "Where is my pharmacy bill?"),
+    ("Mark", "Does the H mark mean high?"),
+    ("Hope", "I hope the results are OK."),
+    ("Miles", "I walked two miles today."),
+    ("Grant", "Did I grant access to my health records?"),
+    ("Ray", "Can you read my X-ray?"),
+])
+def test_an_ordinary_word_is_not_a_reason_to_open_someone_elses_chart(household, name, phrase):
+    v, a, b = household
+    person = v.create_member(MemberCreate(name=name + " Lane"))
+    brain = build_brain(v, FakeModelManager())
+    assert brain._switch_for_question(phrase, a) is None
+    assert brain._switch_for_question(f"Can {name} take ibuprofen?", a).id == person.id
+    assert brain._switch_for_question(f"How is {name}’s ferritin?", a).id == person.id
+    assert brain._switch_for_question(f"Has {name} Lane had this test?", a).id == person.id
+
+
+async def test_shared_first_name_asks_instead_of_guessing_or_opening_the_family(household):
+    v, a, b = household
+    other = v.create_member(MemberCreate(name="Leila Price"))
+    v.set_lock(b.id, "1234")
+    conv = v.create_conversation(ConversationCreate(member_id=a.id))
+    doctor = FakeModelClient()
+    for who in (a.id, other.id, None):
+        for words in ("Are Leila's labs changing?", "Leila has a cough"):
+            events = await ask(v, conv.id, who, words, doctor)
+            assert [e.event for e in events] == ["error"]
+            assert events[0].data.code == "choose_profile"
+    events = await ask(v, conv.id, a.id, "Leila can't breathe", doctor)
+    assert [e.event for e in events] == ["emergency", "error"]
+    assert events[-1].data.code == "choose_profile"
+    assert not doctor.calls and not v.get_conversation(conv.id).messages
+    brain = build_brain(v, FakeModelManager())
+    assert brain._switch_for_question("Leila Price’s ferritin?", a).id == other.id
+    assert brain._switch_for_question("How is Leila Price?", other) is None
+    v.unlock(b.id, "1234")
+    events = [e async for e in brain.answer(conv.id, "Are Leila's labs changing?",
+                                             member_id=b.id, keep_member=True)]
+    assert next(e.data.member.id for e in events if e.event == "context") == b.id
+
+
+async def test_shared_relation_does_not_silently_change_the_person_or_age(household):
+    v, a, b = household
+    older = v.create_member(MemberCreate(name="Alex Lane", relation="son", birth_date="2003-07-11"))
+    v.create_member(MemberCreate(name="Alex Greene", relation="son", birth_date="2026-07-11"))
+    brain = build_brain(v, FakeModelManager())
+    assert brain._switch_for_question("My son's iron results", a) == "choose"
+    assert brain._switch_for_question("My son Alex Lane's iron results", a).id == older.id
+    assert brain._switch_for_question("My son Alex Lane's tests", older) is None
+    assert brain._switch_for_question("Alex Greene and Alex Lane have a fever", a) == "choose"
+
+
+def test_question_screen_checks_recipient_without_disclosing_records(household):
+    v, a, b = household
+    v.set_lock(b.id, "1234")
+    app = create_app(v.home, token=TEST_TOKEN, vault=v, model_manager=FakeModelManager(), specialists=[])
+    with TestClient(app, headers={"X-Haven-Token": TEST_TOKEN}) as client:
+        body = {"content": "Leila can't breathe", "member_id": a.id}
+        response = client.post("/api/ask/screen", json=body)
+        assert response.json()["emergency"]["level"] == "emergency"
+        assert response.json()["confirm_profile"] is True
+        assert "Leila" not in response.text and "1988-" not in response.text
+        assert not client.post("/api/ask/screen", json={**body, "keep_member": True}).json()["confirm_profile"]
+        assert not v.list_conversations()

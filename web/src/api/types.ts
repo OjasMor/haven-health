@@ -621,7 +621,19 @@ export const ANSWER_CARD_FENCE = "haven-card";
 /** The two level-2 headings an answer's markdown uses, in order (design §10.3). */
 export const ANSWER_SECTIONS = ["What your records show", "What it could mean"] as const;
 
+/** A copy of the result at answer time. Its date and ID belong to the citation. */
+export type LabEvidence = Pick<LabPoint, "ref_low" | "ref_high" | "ref_text" | "range_source" |
+  "original_unit" | "original_value" | "value" | "text" | "flag" | "revision"> & {
+  key: string;
+  title: string;
+  unit?: string | null;
+  comparable: boolean;
+  calculated: boolean;
+};
+
 export interface SourceRef {
+  reading?: LabEvidence | null;
+  visit_question?: string | null;
   record_id?: string | null;
   reference_id?: string | null;
   label: string;

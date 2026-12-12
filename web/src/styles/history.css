@@ -79,7 +79,7 @@
 .matrix-chosen { padding: 20px; background: var(--sage); border-radius: 16px; margin-top: 18px; }
 .matrix-chosen-head { flex-wrap: wrap; }
 .matrix-chosen-head h2 { font-size: 21px; }
-.matrix-chosen-head .btn { margin-left: auto; }
+.matrix-chosen-head .trend-link { margin-right: auto; }
 .matrix-chosen form { margin-block: 12px; }
 .matrix-chosen input { flex: 1; padding: 11px; min-width: 0; }
 .matrix-chosen ul { padding: 0 12px; background: var(--surface); border-radius: 12px; margin-top: 12px; }

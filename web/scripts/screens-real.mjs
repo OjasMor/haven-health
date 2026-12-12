@@ -86,7 +86,7 @@ if (freshBase) {
 // ---------------------------------------------------------------- the seeded family
 const { ctx, p } = await newPage(url(base, token));
 if (await p.$(".welcome")) throw new Error("Finish Welcome on this vault first.");
-const members = await p.evaluate(async () => (await (await fetch("/api/members")).json()).map((m) => m.id));
+const members = await p.evaluate(async () => (await (await fetch("./api/members")).json()).map((m) => m.id));
 
 const shots = [
   ["today", "#/today"],
@@ -121,7 +121,7 @@ const shots = [
   ["settings-about", "#/settings/about"],
 ];
 
-const ready = await p.evaluate(async () => (await (await fetch("/api/status")).json()).ready);
+const ready = await p.evaluate(async () => (await (await fetch("./api/status")).json()).ready);
 if (ready) {
   const waitDone = async () => {
     await p.waitForFunction(() => !document.querySelector(".send-btn.is-stop"), null, { timeout: SLOW });

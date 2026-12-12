@@ -3,7 +3,7 @@ import type { LabPoint, LabSeries } from "../api/types";
 import { useApp } from "../app/state";
 import { isDiscuss, longDate, plural, pointValue, shortDate } from "../lib/format";
 import { flagLabel, historyCaution, matchLab, measured, reference, revisionLabel, varyingRanges } from "../lib/labs";
-import { askHaven, href } from "../lib/router";
+import { askHaven, COMPARE_READINGS, href } from "../lib/router";
 import { useWidth } from "./Charts";
 import { Icon } from "./Icon";
 import { LabReport } from "./LabReport";
@@ -90,6 +90,9 @@ function Selection({ items, memberId, remove, clear }: {
     <div className="matrix-chosen-head">
       <h2>{plural(items.length, "reading")} selected</h2>
       <button type="button" className="trend-link" onClick={clear}>Clear selection</button>
+      {ids.length > 1 && <Button size="sm" icon="health" onClick={() => askHaven(memberId, COMPARE_READINGS, ids)}>
+        Compare readings
+      </Button>}
       <Button icon="print" size="sm" onClick={() => setReport(true)}>Prepare a report</Button>
     </div>
     {status.ready && <form onSubmit={e => {

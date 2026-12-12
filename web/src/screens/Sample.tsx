@@ -31,7 +31,7 @@ export function Sample() {
   return <div className="page sample">
     <p className="today-date">Explore Haven</p>
     <h1>Meet the Rivera family</h1>
-    <p className="sample-intro">Try these three things with a few years of fictional records. Return here from any page by choosing Sample family.</p>
+    <p className="sample-intro">Explore a few years of fictional records. Return here from any page by choosing Sample family.</p>
     <div className="sample-stops">
       {stops.map(({ member, title, hint, path }) => member && (
         <a key={path} href={href(path, { member: member.id })}>
@@ -40,17 +40,17 @@ export function Sample() {
           <Icon name="arrowRight" size={19} />
         </a>
       ))}
-      {membersLoaded && status.ready && elena && (
-        <button type="button" onClick={() => askHaven(elena.id, "How have my ferritin and hemoglobin changed together?", [], false)}>
+      {membersLoaded && elena && (
+        <button type="button" onClick={() => askHaven(elena.id, "How have my ferritin and hemoglobin changed together?")}>
           <Icon name="ask" size={28} />
-          <span><strong>Ask about Elena’s history</strong><span>Edit the question and send it to the medical model on this Mac.</span></span>
+          <span><strong>Compare two tests in Ask Haven</strong><span>Follow Elena’s ferritin and hemoglobin together. Pick any date to check the numbers.</span></span>
           <Icon name="arrowRight" size={19} />
         </button>
       )}
     </div>
     <div className="sample-foot">
-      <a href="#/today" className="btn btn-primary">See the family dashboard <Icon name="arrowRight" /></a>
-      <p className="soft">Keep personal information out of this tour. {status.ready ? "" : "You can try Ask Haven after setting up a local model in your own window."}
+      <a href="#/today" className="btn btn-primary btn-md">See the family dashboard <Icon name="arrowRight" /></a>
+      <p className="soft">Keep personal information out of this tour. {status.ready ? "" : "This tour includes chart questions. Set up a model in your own window for open-ended answers."}
         {!supportsSource("closeSample") && " Stop the sample server with Control-C in Terminal when you’re done."}</p>
     </div>
   </div>;

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import re
 
-from haven.brain.context import (Context, LabFact, _comparable_tail, change_amount, difference, long_date,
-                                  numbers_in, with_unit)
+from haven.brain.context import (Context, LabFact, change_amount, comparison_caution, difference,
+                                  long_date, numbers_in, reading_snapshot, with_unit)
 from haven.contracts import LabPoint, LabSeries, Member, Record, SourceRef, Vault
 from haven.errors import BadRequest
 from haven.selected_labs import UNAVAILABLE
@@ -62,20 +62,22 @@ def ground_selection(context: Context, vault: Vault, member: Member, records: li
     for s, points in rows:
         name, unit = _label(s.title), _label(s.unit or "")
         parts = []
+        reason = comparison_caution(s, points)
         for p in points:
             record = by_id[p.record_id]
             alias = context.aliases.record(record, f"{name}, {long_date(p.date) or 'undated'}")
+            context.aliases.readings[alias] = reading_snapshot(s, p, comparable=not reason)
             detail = _reading(p, unit)
             context.selected_facts.append(LabFact(
                 alias=alias, record_id=record.id, member_name=member.name, key=s.key, name=name,
                 value=p.value, unit=unit, date=p.date, flag=p.flag, text=p.text,
                 range_text=p.ref_text, trend_text=None, line=detail,
+                points=[(pt.date, pt.value) for pt in points] if not reason and p is points[-1] else [],
             ))
             parts.append(f"**{name}** on {detail} [{alias}]")
         line = "- " + ". ".join(parts) + "."
         if len(points) == 2 and all(p.value is not None for p in points):
             first, last = points
-            _, reason = _comparable_tail(s.model_copy(update={"points": points, "latest": last}))
             if reason:
                 line += " " + reason
             elif first.date and last.date:

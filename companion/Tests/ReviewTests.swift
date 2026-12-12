@@ -29,6 +29,11 @@ func checkReview() throws {
     require(a1c.difference(at: 0)?.contains("0.1 percentage points lower") == true, "misleading percent change")
     require(a1c.difference(at: 4) == nil && a1c.difference(at: -1) == nil, "out-of-bounds difference")
     var item = a1c.latest
+    item.revision = .amended
+    let updated = ReviewSeries.make([item, a1c.rows[1]])[0]
+    require(!updated.canCompare && updated.difference(at: 0) == nil, "assumed an earlier copy was comparable")
+    require(updated.visitQuestion(at: 0).contains("version"), "missing revision question")
+    item = a1c.latest
     item.code = "99999-1"
     require(LabGlossary.meaning(for: item, in: terms) == nil, "unknown code guessed by title")
     item.code = nil
