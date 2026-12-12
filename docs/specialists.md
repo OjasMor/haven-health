@@ -730,7 +730,7 @@ need their own kind of record, and age-banded ranges in a separate sub-table sti
 | `mlx` 0.32 | MIT | https://github.com/ml-explore/mlx |
 | `tokenizers` 0.23 | Apache-2.0 | https://github.com/huggingface/tokenizers |
 | RxNorm Current Prescribable Content | public domain, no licence required (NLM) | https://www.nlm.nih.gov/research/umls/rxnorm/docs/prescribe.html |
-| openFDA drug labels (377, fetched at install) | public domain, CC0 (FDA asks for credit: "Source: FDA drug labels via openFDA") | https://open.fda.gov/license/ |
+| openFDA drug labels (506, fetched at install) | public domain, CC0 (FDA asks for credit: "Source: FDA drug labels via openFDA") | https://open.fda.gov/license/ |
 | CVX vaccine codes (22 used) | public domain (CDC) | https://www2.cdc.gov/vaccines/iis/iisstandards/vaccines.asp?rpt=cvx |
 
 Revisions are pinned in `server/haven/specialists/catalogue.py`, so what runs is what we

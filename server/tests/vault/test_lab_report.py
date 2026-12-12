@@ -132,3 +132,36 @@ def test_revision_labels_follow_the_copy_but_cannot_change_its_fhir_status(famil
     assert "amended" in obs["note"][0]["text"] and obs["status"] == "unknown"
     private = add(title="Other", detail={"fhir_status": ["private data"]})
     assert "private data" not in post(private.id).text
+
+
+
+@pytest.mark.parametrize("text,number,comparator", [
+    ("<5", "5", "<"), ("<5.0", "5.0", "<"), ("≤ 5.00", "5.00", "<="),
+    (">0.050", "0.050", ">"), ("≥.0050", "0.0050", ">="),
+])
+def test_fhir_limit_keeps_the_precision_shown_in_preview(family, text, number, comparator):
+    from decimal import Decimal
+
+    _, _, add, post = family
+    limit = add(value_num=None, value_text=text)
+    report = post(limit.id).json()
+    assert report["readings"][0]["value"] == text
+    obs = json.loads(report["fhir"], parse_float=Decimal)["entry"][1]["resource"]
+    assert str(obs["valueQuantity"]["value"]) == number
+    assert obs["valueQuantity"]["comparator"] == comparator
+
+
+@pytest.mark.parametrize("printed,expected", [
+    ("4.0500", "4.0500"), ("4.05", "4.05"), ("4.0500000000000003", "4.05"),
+    ("3.2", "4.05"), ("Private Name 4.05", "4.05"), (False, "4.05"), ({"text": "4.05"}, "4.05"),
+])
+def test_printed_decimal_must_match_the_record_before_export(family, printed, expected):
+    from decimal import Decimal
+
+    _, _, add, post = family
+    record = add(value_num=4.05, detail={"printed_result": printed})
+    report = post(record.id).json()
+    assert report["readings"][0]["value"] == expected
+    assert next(csv.DictReader(io.StringIO(report["csv"])))["Result"] == expected
+    obs = json.loads(report["fhir"], parse_float=Decimal)["entry"][1]["resource"]
+    assert str(obs["valueQuantity"]["value"]) == expected

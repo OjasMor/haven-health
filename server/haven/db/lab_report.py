@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import math
 import re
 import unicodedata
 from datetime import date
+from decimal import Decimal
 from uuid import uuid4
+
+import simplejson
 
 from haven.contracts import LabReport, LabReportRequest, Record, ReportReading, Vault, result_revision
 from haven.db.fhir import SYSTEMS, _quantity
@@ -47,6 +49,13 @@ def _reading(r: Record, include_provider: bool) -> ReportReading:
     value = _number(r.value_num) if r.value_num is not None else (r.value_text or "").strip()
     if not value:
         raise BadRequest(UNAVAILABLE)
+    # Retain a reported decimal scale only when it agrees exactly with the
+    # current reviewed value. An edit must win over any stale source field.
+    printed = r.detail.get("printed_result")
+    if (r.value_num is not None and isinstance(printed, str) and len(printed) <= 64
+            and re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", printed)
+            and Decimal(printed) == Decimal(value)):
+        value = printed
     is_loinc = r.code_system in ("LOINC", SYSTEMS["LOINC"]) and re.fullmatch(r"[0-9]{1,7}-[0-9]", r.code or "")
     return ReportReading(
         title=r.title, date=day, value=value, unit=r.unit, reference=_reference(r), flag=r.flag,
@@ -117,10 +126,10 @@ def _fhir(name: str | None, readings: list[ReportReading], numeric: list[bool]) 
         if r.date:
             obs["effectiveDateTime"] = r.date
         if is_number:
-            obs["valueQuantity"] = _quantity(float(r.value), r.unit)
+            obs["valueQuantity"] = _quantity(Decimal(r.value), r.unit)
         elif m := re.fullmatch(r"(<=|>=|[<>≤≥])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", r.value):
-            value = float(m[2])
-            if math.isfinite(value) and (value or not re.search(r"[1-9]", m[2])):
+            if len(m[2]) <= 64:
+                value = Decimal(m[2])
                 comparator = {"≤": "<=", "≥": ">="}.get(m[1], m[1])
                 obs["valueQuantity"] = {**_quantity(value, r.unit), "comparator": comparator}
         if "valueQuantity" not in obs:
@@ -130,8 +139,8 @@ def _fhir(name: str | None, readings: list[ReportReading], numeric: list[bool]) 
         if r.provider:
             obs["performer"] = [{"display": r.provider}]
         entries.append({"fullUrl": "urn:uuid:" + identifier, "resource": obs})
-    return json.dumps({"resourceType": "Bundle", "type": "collection", "entry": entries},
-                      ensure_ascii=False, allow_nan=False, indent=2)
+    return simplejson.dumps({"resourceType": "Bundle", "type": "collection", "entry": entries},
+                            ensure_ascii=False, use_decimal=True, allow_nan=False, indent=2)
 
 
 def lab_report(vault: Vault, member_id: str, body: LabReportRequest) -> LabReport:

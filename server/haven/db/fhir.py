@@ -10,6 +10,7 @@ not embedded). Values are exported exactly as stored, in their original units.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from ulid import ULID
@@ -56,7 +57,7 @@ _UCUM = {
 }
 
 
-def _quantity(value: float, unit: str | None) -> dict[str, Any]:
+def _quantity(value: float | Decimal, unit: str | None) -> dict[str, Any]:
     q: dict[str, Any] = {"value": value}
     if unit:
         q["unit"] = unit
