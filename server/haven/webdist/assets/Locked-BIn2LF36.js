@@ -1,0 +1,1 @@
+import{In as e,Ot as t,X as n,Zt as r,v as i}from"./index-JIk-lEsS.js";var a=e();function o({error:e,memberId:o,onRetry:s}){let{memberById:c,refreshMembers:l}=r(),u=c(o);return e?.code===`locked`&&u?(0,a.jsx)(i,{member:u,onUnlocked:async()=>{await l(),s()}}):(0,a.jsx)(n,{message:t(e),onRetry:s})}export{o as t};

@@ -1,6 +1,6 @@
 // Haven's interface. First launch shows Welcome; after that, the frame and its screens.
 
-import { useEffect, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ApiError, api } from "./api/client";
 import type { Status } from "./api/types";
 import { Frame } from "./app/Frame";
@@ -8,17 +8,9 @@ import { AppProvider, useApp } from "./app/state";
 import { Button } from "./components/ui";
 import { useRoute } from "./lib/router";
 import { usePrivacyVersion } from "./lib/privacy";
-import { AddRecord } from "./screens/AddRecord";
-import { Ask } from "./screens/Ask";
 import { Family } from "./screens/Family";
-import { Health } from "./screens/Health";
-import { Medicines } from "./screens/Medicines";
-import { Records } from "./screens/Records";
 import { Sample } from "./screens/Sample";
-import { SettingsScreen } from "./screens/Settings";
 import { Today } from "./screens/Today";
-import { Visits } from "./screens/Visits";
-import { Welcome } from "./screens/Welcome";
 import "./styles/app.css";
 import "./styles/components.css";
 import "./styles/screens.css";
@@ -30,6 +22,57 @@ import "./styles/compact.css";
 export const APP_NAME = "Haven";
 export const WORDMARK = "haven.";
 export const TAGLINE = "Care begins at home.";
+
+// Load local screens when needed. Keep Today and the shared family controls
+// ready on launch, including when a protected profile closes and remounts.
+const AddRecord = lazy(() => import("./screens/AddRecord").then(m => ({ default: m.AddRecord })));
+const Ask = lazy(() => import("./screens/Ask").then(m => ({ default: m.Ask })));
+const Health = lazy(() => import("./screens/Health").then(m => ({ default: m.Health })));
+const Medicines = lazy(() => import("./screens/Medicines").then(m => ({ default: m.Medicines })));
+const Records = lazy(() => import("./screens/Records").then(m => ({ default: m.Records })));
+const SettingsScreen = lazy(() => import("./screens/Settings").then(m => ({ default: m.SettingsScreen })));
+const Visits = lazy(() => import("./screens/Visits").then(m => ({ default: m.Visits })));
+const Welcome = lazy(() => import("./screens/Welcome").then(m => ({ default: m.Welcome })));
+
+// If an installation changes while a window is open, a lazy import may no
+// longer exist on disk. Do not display a route, patient details or a trace.
+class ScreenBoundary extends Component<{ children: ReactNode }, { failed: boolean; retrying: boolean }> {
+  state = { failed: false, retrying: false };
+  private retry = async () => {
+    if (this.state.retrying) return;
+    this.setState({ retrying: true });
+    // WebKit can retain a failed module across a page reload. Refresh only
+    // the bundled scripts under this app's assets directory. Never replay
+    // a request for a report, a question or an API endpoint.
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2000);
+    try {
+      const assets = new URL("./assets/", window.location.href).href;
+      const scripts = performance.getEntriesByType("resource")
+        .map(entry => entry.name)
+        .filter(name => name.startsWith(assets) && /^[\w-]+\.js$/.test(name.slice(assets.length)));
+      await Promise.allSettled([...new Set(scripts)].slice(-20).map(script =>
+        fetch(script, { cache: "reload", mode: "same-origin", redirect: "error", signal: ctrl.signal })
+          .then(response => response.arrayBuffer())
+      ));
+    } catch {
+      // A browser without Resource Timing can still reload the document.
+    } finally {
+      window.clearTimeout(timer);
+      window.location.reload();
+    }
+  };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) {
+      return <div className="boot boot-error" role="alert">
+        <p>Haven couldn’t open this screen. Reload to try again. Unsaved changes will be lost.</p>
+        <Button onClick={this.retry} disabled={this.state.retrying}>{this.state.retrying ? "Reloading…" : "Reload Haven"}</Button>
+      </div>;
+    }
+    return this.props.children;
+  }
+}
 
 type Boot = { kind: "loading" } | { kind: "ok"; status: Status } | { kind: "error"; message: string };
 
@@ -74,7 +117,7 @@ function Screens() {
   return (
     <Frame section={section === "welcome" ? "today" : section}>
       <div className="screen" key={`${section}-${settings?.units ?? "us"}-${section === "ask" ? 0 : dataVersion}`}>
-        {screen}
+        <Suspense fallback={<div role="status" className="screen-loading">Opening…</div>}>{screen}</Suspense>
       </div>
     </Frame>
   );
@@ -101,13 +144,10 @@ function Gate() {
     return () => ctrl.abort();
   }, [tries]);
 
-  if (boot.kind === "loading") {
-    return (
-      <div className="boot">
-        <span className="boot-mark">haven<span className="wordmark-dot">.</span></span>
-      </div>
-    );
-  }
+  const splash = <div className="boot" role="status">
+    <span className="boot-mark">haven<span className="wordmark-dot">.</span></span>
+  </div>;
+  if (boot.kind === "loading") return splash;
   if (boot.kind === "error") {
     return (
       <div className="boot boot-error">
@@ -123,7 +163,9 @@ function Gate() {
   return (
     <AppProvider initialStatus={s}>
       {!s.consent_accepted || !s.onboarding_done ? (
-        <Welcome onDone={(status) => setBoot({ kind: "ok", status })} />
+        <Suspense fallback={splash}>
+          <Welcome onDone={(status) => setBoot({ kind: "ok", status })} />
+        </Suspense>
       ) : (
         <Screens />
       )}
@@ -133,5 +175,5 @@ function Gate() {
 
 export function App() {
   const privacyVersion = usePrivacyVersion();
-  return <Gate key={privacyVersion} />;
+  return <ScreenBoundary key={privacyVersion}><Gate /></ScreenBoundary>;
 }

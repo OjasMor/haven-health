@@ -1,7 +1,7 @@
 // First launch: the promise, the agreement, the family, getting Haven ready, first records.
 // Each step can be returned to; the download keeps going while the family is added.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Member, Status } from "../api/types";
 import { summarise, useApp } from "../app/state";
@@ -9,12 +9,13 @@ import { Avatar } from "../components/Avatar";
 import { LabExample } from "../components/LabExample";
 import { Icon } from "../components/Icon";
 import { Button, Notice, Progress } from "../components/ui";
-import { ageLabel, durationLabel, firstName, relationLabel } from "../lib/format";
+import { ageLabel, durationLabel, relationLabel } from "../lib/format";
 import { errorWords, toApiError } from "../lib/hooks";
 import { closeSample, openSample, supportsSource } from "../lib/shell";
 import { MemberForm } from "./Family";
-import { DropZone, ImportList, ImportNavContext, Review, SourceGuides, nextWaiting, type ImportNav } from "./AddRecord";
 import { RestoreBackup } from "./Settings";
+
+const RecordsStep = lazy(() => import("./WelcomeRecords"));
 
 type Step = "promise" | "agreement" | "family" | "ready" | "records";
 const STEPS: Step[] = ["promise", "agreement", "family", "ready", "records"];
@@ -372,79 +373,6 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
   );
 }
 
-function RecordsStep({ finish, back }: { finish: () => Promise<void>; back: () => void }) {
-  const { members } = useApp();
-  const me = members.find((m) => m.relation?.toLowerCase() === "me") ?? members[0];
-  const [busy, setBusy] = useState(false);
-  const [count, setCount] = useState(0);
-  // The router is not mounted during setup: the review opens here, and finishing it comes
-  // back to this step (owner P1: "Check them" did nothing).
-  const [reviewing, setReviewing] = useState<string | null>(null);
-  const closeReview = () => {
-    setReviewing(null);
-    document.querySelector(".welcome")?.scrollTo({ top: 0 });
-  };
-  const nav = useMemo<ImportNav>(
-    () => ({
-      openReview: (id) => {
-        setReviewing(id);
-        document.querySelector(".welcome")?.scrollTo({ top: 0 });
-      },
-      finishReview: async (id, batch) => {
-        const next = await nextWaiting(id, batch);
-        if (next) setReviewing(next.id);
-        else closeReview();
-      },
-      exitReview: closeReview,
-      addPerson: null,
-      backHref: null,
-    }),
-    [],
-  );
-  if (reviewing)
-    return (
-      <ImportNavContext.Provider value={nav}>
-        <div className="welcome-records welcome-review">
-          <Button variant="quiet" size="sm" icon="chevronLeft" onClick={closeReview}>
-            Back to adding records
-          </Button>
-          <Review key={reviewing} id={reviewing} />
-        </div>
-      </ImportNavContext.Provider>
-    );
-  return (
-    <ImportNavContext.Provider value={nav}>
-    <div className="welcome-records">
-      <h1>Add your first records</h1>
-      <p className="welcome-lede">
-        Bring in what you already have: an Apple Health export, a download from your patient portal, a lab report or a photo of a prescription. Haven reads them and puts everything in order.
-      </p>
-      <DropZone memberId={me?.id ?? null} compact onImported={(n) => setCount((c) => c + n)} />
-      {/* Always: what was added earlier in setup (even before a restart) and still waits. */}
-      <ImportList compact />
-      <SourceGuides />
-      <div className="welcome-actions">
-        <Button variant="quiet" onClick={back}>
-          Back
-        </Button>
-        <Button
-          variant="primary"
-          size="lg"
-          busy={busy}
-          onClick={async () => {
-            setBusy(true);
-            await finish();
-          }}
-        >
-          {count ? "Open Haven" : "Skip for now"}
-        </Button>
-      </div>
-      {me ? <p className="soft small welcome-who">Records you add here go to {firstName(me.name)}. You can change whose they are later.</p> : null}
-    </div>
-    </ImportNavContext.Provider>
-  );
-}
-
 export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
   const { status, membersLoaded, members } = useApp();
   const [step, setStep] = useState<Step>(status.consent_accepted ? "family" : "promise");
@@ -490,7 +418,11 @@ export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
           {step === "agreement" ? <Agreement next={() => go("family")} back={() => go("promise")} /> : null}
           {step === "family" ? <FamilyStep next={() => go("ready")} back={() => go("agreement")} /> : null}
           {step === "ready" ? <ReadyStep next={() => go("records")} back={() => go("family")} /> : null}
-          {step === "records" ? <RecordsStep finish={finish} back={() => go("ready")} /> : null}
+          {step === "records" && (
+            <Suspense fallback={<div role="status" className="screen-loading">Opening import tools…</div>}>
+              <RecordsStep finish={finish} back={() => go("ready")} />
+            </Suspense>
+          )}
         </div>
       </div>
     </div>

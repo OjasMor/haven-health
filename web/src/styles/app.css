@@ -291,6 +291,19 @@
   }
 }
 
+/* Keep quick local loads quiet. Announce slower transitions to screen readers. */
+.screen-loading {
+  margin: auto;
+  padding: 24px;
+  color: var(--ink-soft);
+  animation: loading-hint 0s 300ms backwards;
+}
+
+@keyframes loading-hint {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 /* ---------------------------------------------------------------- boot */
 
 .boot {

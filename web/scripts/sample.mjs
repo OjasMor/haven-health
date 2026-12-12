@@ -127,6 +127,25 @@ try {
     await p.waitForFunction(() => document.querySelector(".sample-stops") && !document.querySelector("input[type=file]"));
   }
   assert.deepEqual(errors, []);
+  // Simulate an app update removing a lazy chunk between two clicks.
+  // The failure must be recoverable and never expose a URL or patient name.
+  const stale = await context.newPage();
+  stale.setDefaultTimeout(8000);
+  let blocked = 0;
+  await stale.route("**/assets/Health-*.js", route => {
+    blocked++;
+    return route.fulfill({ status: 404, contentType: "text/plain", body: "Missing",
+      headers: { "Cache-Control": "no-store" } });
+  }, { times: 1 });
+  await stale.goto(origin + new URL(p.url()).pathname + "#/sample");
+  await stale.locator(".sample-stops a").first().click();
+  const warning = stale.getByRole("alert").filter({ hasText: "Haven couldn’t open this screen" });
+  await warning.waitFor();
+  assert.equal(blocked, 1);
+  assert.doesNotMatch(await warning.innerText(), /_haven|http|Rivera|Ferritin/i);
+  await warning.getByRole("button", { name: "Reload Haven" }).click();
+  await stale.locator(".hd-history .link-cell").first().waitFor();
+  await stale.close();
   console.log("Passed the offline tour, chart and reload, source lookup, visit questions, history and highlighted report.");
 } finally {
   await browser.close();
