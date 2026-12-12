@@ -23,7 +23,7 @@ from typing import Any
 
 from haven.contracts import PatientHint
 from haven.importers import safety
-from haven.importers.base import BaseImporter, ImportProblem, JobContext, commit_drafts
+from haven.importers.base import BaseImporter, ImportProblem, JobContext, MixedPatients, UnsafeAssignment, commit_drafts
 from haven.importers.common import (
     Draft, clean_text, fact_key, hint, interp_flag, lab_flag, parse_number, parse_when, plausible,
     bp_flag_for, dose_words, frequency_words, short_title, tidy_med_name, who,
@@ -136,14 +136,23 @@ def qty(q: Any) -> tuple[float | None, str | None, str | None]:
 # ---------------------------------------------------------------- reading files
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        # Never choose one of two patient names, references or result values.
+        raise UnsafeAssignment("This health file repeats a field. Request a new export before adding it.")
+    return fields
+
+
 def _parse_json_bytes(data: bytes) -> Any:
     try:
-        return json.loads(data.decode("utf-8-sig"))
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return json.loads(data.decode("latin-1"))
+        text = data.decode("latin-1")
+    return json.loads(text, object_pairs_hook=_unique_fields)
 
 
-def resources_from_json(obj: Any) -> Iterator[dict]:
+def resources_from_json(obj: Any, *, entry_url: str | None = None) -> Iterator[dict]:
     """Every resource in a Bundle (recursively), a bare resource, or a list of either."""
     if isinstance(obj, list):
         for o in obj:
@@ -158,12 +167,16 @@ def resources_from_json(obj: Any) -> Iterator[dict]:
                 continue
             r = e.get("resource")
             if isinstance(r, dict):
-                if e.get("fullUrl") and "_fullUrl" not in r:
-                    r = {**r, "_fullUrl": e["fullUrl"]}
-                yield from resources_from_json(r)
+                url = e.get("fullUrl")
+                if url is not None and not isinstance(url, str):
+                    raise MixedPatients()
+                yield from resources_from_json(r, entry_url=url)
         return
     if isinstance(rt, str):
-        yield obj
+        # Only a Bundle entry may supply the resource's base URL.
+        if "_fullUrl" in obj:
+            raise UnsafeAssignment("This file uses an ambiguous record address. Request a new export.")
+        yield {**obj, "_fullUrl": entry_url} if entry_url else obj
 
 
 def resources_from_bytes(data: bytes, name: str = "") -> Iterator[dict]:
@@ -213,6 +226,8 @@ def iter_path_resources(path: Path) -> Iterator[dict]:
                 if e.name.lower().endswith((".json", ".ndjson")):
                     try:
                         yield from resources_from_bytes(safety.read_entry(zf, e), e.name)
+                    except UnsafeAssignment:
+                        raise
                     except ImportProblem:
                         continue
         return
@@ -919,13 +934,29 @@ class Mapper:
         ))
 
 
+def _patient_ref(resource: dict, ref: str) -> str:
+    """Resolve REST-relative subjects against the containing FHIR Bundle entry.
+
+    Only compare addresses. Never issue a request. Bare files have no server
+    base and retain the local patient ID. A UUID fullUrl supplies no REST base.
+    """
+    ref = re.sub(r"/_history/[^/]+$", "", ref.rstrip("/"))
+    url = resource.get("_fullUrl")
+    if not url or not ref.startswith("Patient/"):
+        return ref
+    match = re.fullmatch(r"(https?://[^/?#\s]+(?:/[^/?#\s]+)*)/([A-Za-z]+)/([A-Za-z0-9.-]{1,64})", url)
+    if (not match or match[2] != resource["resourceType"]
+            or (resource.get("id") and match[3] != resource["id"])):
+        raise MixedPatients()
+    return match[1] + "/" + ref
+
+
 def check_patient(resources: Iterable[dict]) -> PatientHint | None:
-    """Check explicit Patient identities and clinical references without resolving URLs.
+    """Check explicit Patient identities and clinical references without fetching URLs.
 
     A reference can be a versioned URL, a relative Patient/<id>, a
     Bundle fullUrl or an identifier. A contained resource has local scope.
     """
-    from haven.importers.base import MixedPatients
     from haven.importers.identity import PatientCheck
 
     check = PatientCheck()
@@ -943,24 +974,43 @@ def check_patient(resources: Iterable[dict]) -> PatientHint | None:
             if isinstance(rid, str) and rid:
                 check.identifier("Patient", rid)
                 aliases.update(("Patient/" + rid, "urn:uuid:" + rid))
+            for identifier in as_list(r.get("identifier")):
+                if isinstance(identifier, dict):
+                    check.identifier(identifier.get("system"), identifier.get("value"))
             if isinstance(url, str) and url:
+                if url.startswith(("http://", "https://")):
+                    patient_id = re.search(r"/Patient/([A-Za-z0-9.-]{1,64})$", url)
+                    if not patient_id:
+                        raise MixedPatients()
+                    check.identifier("Patient", patient_id[1])
                 full_urls.add(url)
                 aliases.add(url)
             if patients and (not rid or not aliases or len(full_urls) > 1):
                 raise MixedPatients()
             patients += 1
             continue
-        if not isinstance(rt, str) or not hasattr(Mapper, f"m_{rt}"):
+        if not isinstance(rt, str):
             continue
+        clinical = hasattr(Mapper, f"m_{rt}") or rt == "Composition"
         for field in ("subject", "patient"):
             subject = r.get(field)
-            if not isinstance(subject, dict):
+            if subject is None:
                 continue
+            if not isinstance(subject, dict):
+                if clinical:
+                    raise MixedPatients()
+                continue
+            ref = subject.get("reference")
+            if not clinical and not (isinstance(ref, str) and re.search(r"(?:^|/)Patient/", ref)):
+                continue
+            if subject.get("type") not in (None, "Patient", "http://hl7.org/fhir/StructureDefinition/Patient"):
+                raise MixedPatients()
+            if ref is not None and not isinstance(ref, str):
+                raise MixedPatients()
             identifier = subject.get("identifier")
             if isinstance(identifier, dict):
                 check.identifier(identifier.get("system"), identifier.get("value"))
-            ref = subject.get("reference")
-            if not ref or not isinstance(ref, str):
+            if not ref:
                 continue
             if ref.startswith("#"):
                 local = next((c for c in as_list(r.get("contained")) if isinstance(c, dict)
@@ -969,7 +1019,7 @@ def check_patient(resources: Iterable[dict]) -> PatientHint | None:
                     raise MixedPatients()
                 check.observe(_patient_hint(local))
             else:
-                subjects.add(re.sub(r"/_history/[^/]+$", "", ref.rstrip("/")))
+                subjects.add(_patient_ref(r, ref))
     # One absolute origin at most. Two providers can reuse the same local ID.
     origins = {ref.rsplit("/Patient/", 1)[0] for ref in subjects | full_urls if "/Patient/" in ref}
     if len(origins) > 1:

@@ -171,3 +171,71 @@ async def test_apple_clinical_identity_checked_before_saving_daily_samples(queue
     [imp] = await run(queue, path, jane.id)
     assert imp.status == "failed" and not imp.file_id
     assert not records(vault, jane.id)
+
+
+def collection(*pairs):
+    return {"resourceType": "Bundle", "type": "collection",
+            "entry": [{"fullUrl": url, "resource": data} for url, data in pairs]}
+
+
+BASE = "https://one.invalid/service/r4"
+SECOND = "https://two.invalid/service/r4"
+
+
+@pytest.mark.parametrize("other", [SECOND, BASE + "/tenant"])
+def test_relative_patient_id_does_not_cross_a_provider_or_tenant(other):
+    first = (BASE + "/Observation/a", result())
+    second = (other + "/Observation/b", result())
+    header = (BASE + "/Patient/pt1", person())
+    for pairs in [(first, second), (header, second), (second, header, first),
+                  (header, (other + "/Observation/b", {**result(), "_fullUrl": first[0]}))]:
+        with pytest.raises(ImportProblem):
+            fhir.map_resources(fhir.resources_from_json(collection(*pairs)))
+
+
+def test_relative_patient_id_resolves_against_matching_restful_entry():
+    patient = (BASE + "/Patient/pt1", person())
+    labs = (BASE + "/Observation/a", result()), (SECOND + "/Observation/b", result(BASE + "/Patient/pt1"))
+    mapped = fhir.map_resources(fhir.resources_from_json(collection(*labs, patient)))
+    assert len(mapped.drafts) == 2
+    assert mapped.patient.name == "Jordan Kendall"
+
+
+@pytest.mark.parametrize("rows", [
+    [{**person(), "_fullUrl": BASE + "/Patient/different"}, result()],
+    [person(), result({"reference": "Patient/pt1", "type": "Device"})],
+    [{**person(), "identifier": [{"system": "urn:care", "value": "123"}]},
+     result({"reference": "Patient/pt1", "identifier": {"system": "urn:care", "value": "321"}})],
+    [result("Patient/pt1"), {"resourceType": "Composition", "subject": {"reference": "Patient/pt2"}}],
+    [person(), result("Patient/pt1"), {**result(), "subject": {"reference": ["Patient/pt2"]}}],
+])
+def test_conflicting_declarations_including_unmapped_resources(rows):
+    with pytest.raises(ImportProblem):
+        fhir.map_resources(rows)
+
+
+@pytest.mark.parametrize("kind", ["bundle", "ndjson", "zip", "apple"])
+@pytest.mark.parametrize("ambiguity", ["provider", "duplicate"])
+async def test_no_partial_import_on_ambiguous_json(queue, vault, jane, tmp_path, kind, ambiguity):
+    path = tmp_path / ("report." + {"bundle": "json", "apple": "zip"}.get(kind, kind))
+    doc = json.dumps(collection((BASE + "/Patient/pt1", person()),
+                                (BASE + "/Observation/a", result()),
+                                ((SECOND if ambiguity == "provider" else BASE) + "/Observation/b", result())))
+    if ambiguity == "duplicate":
+        doc = doc.replace('"reference":', '"refere\\u006ece": "Patient/another", "reference":', 1)
+    if kind in ("apple", "zip"):
+        folder = "apple_health_export/clinical-records/" if kind == "apple" else ""
+        with zipfile.ZipFile(path, "w") as z:
+            if folder:
+                z.writestr("apple_health_export/export.xml", '<HealthData locale="en_US"></HealthData>')
+            z.writestr(folder + "earlier.json", json.dumps(result()))
+            z.writestr(folder + "report.json", doc)
+    elif kind == "ndjson":
+        path.write_text(json.dumps(result()) + "\n" + doc)
+    else:
+        path.write_text(doc)
+    [job] = await run(queue, path, jane.id)
+    assert job.status == "failed"
+    assert not job.file_id and job.patient is None
+    assert not records(vault, jane.id)
+    assert not any(s in job.message for s in ("Jordan", "another", "pt1", ".invalid"))

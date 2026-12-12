@@ -33,7 +33,7 @@ from haven.contracts import (
 from haven.errors import BadRequest, Conflict, HavenError, NotFound
 from haven.events import EventHub
 from haven.importers.base import (
-    BaseImporter, Cancelled, JobContext, MixedPatients, NeedsPassword, human_list, jsonable_error,
+    BaseImporter, Cancelled, JobContext, NeedsPassword, UnsafeAssignment, human_list, jsonable_error,
 )
 from haven.importers.common import contradicts, date_words, exact_match, names_agree, same_patient
 from haven.importers.registry import BY_SOURCE, Unit, plan
@@ -786,7 +786,7 @@ class ImportQueueImpl:
                 return
             if not await asyncio.to_thread(self._reviewed_copy, ctx):
                 await importer.run(ctx)
-        except MixedPatients as exc:
+        except UnsafeAssignment as exc:
             row = await asyncio.to_thread(self.vault.update_import, import_id, ImportUpdate(
                 status="failed", message=exc.message, discard_file=True, needs=None, finished_at=now_iso()))
             self._publish(row)
@@ -886,7 +886,7 @@ class ImportQueueImpl:
                 return _f(p, cancel=ctx.cancel_event)
         try:
             hint = await asyncio.wait_for(asyncio.to_thread(call, path), IDENTIFY_SECONDS)
-        except MixedPatients:
+        except UnsafeAssignment:
             raise
         except Exception:  # includes the timeout; the thread finishes on its own
             hint = None

@@ -33,7 +33,11 @@ class ImportProblem(BadRequest):
     code = "import_failed"
 
 
-class MixedPatients(ImportProblem):
+class UnsafeAssignment(ImportProblem):
+    """Reject the whole upload before saving facts or associating the file with a profile."""
+
+
+class MixedPatients(UnsafeAssignment):
     """An input with conflicting patient headers cannot be assigned to one profile."""
 
     def __init__(self) -> None:

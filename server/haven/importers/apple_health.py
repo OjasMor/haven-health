@@ -43,7 +43,7 @@ from typing import IO, Any
 
 from haven.contracts import PatientHint
 from haven.importers import safety
-from haven.importers.base import BaseImporter, ImportProblem, JobContext, commit_drafts
+from haven.importers.base import BaseImporter, ImportProblem, JobContext, UnsafeAssignment, commit_drafts
 from haven.importers.common import Draft, bp_flag_for, clean_text, hint, lab_flag, parse_number, parse_when, who
 
 CHUNK = 1024 * 1024
@@ -815,6 +815,8 @@ def _clinical_records(src: ExportSource, ctx: JobContext | None = None) -> Itera
             ctx.check()
         try:
             yield from fhir.resources_from_bytes(src.read(item), src.name_of(item))
+        except UnsafeAssignment:
+            raise
         except (ImportProblem, ValueError):
             continue
 
