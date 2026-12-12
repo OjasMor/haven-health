@@ -305,7 +305,9 @@ async def test_iron_absorption_uses_sources_without_a_schedule(profiles, client,
     model = FakeModelClient(answer="Take it on an empty stomach.")
     events = [e async for e in build_brain(v, FakeModelManager(doctor=model)).answer(c.id, q)]
     text = "".join(e.data.text for e in events if e.event == "token")
-    assert f"[[record:{med.id}]]" in text and "325" not in text and "empty stomach" not in text
+    citation = f"[[record:{med.id}]]"
+    # A random record ID can itself contain the three digits of a dose.
+    assert citation in text and "325" not in text.replace(citation, "") and "empty stomach" not in text
     assert "Coffee" in text and "pharmacist" in text and "absorb" in text
     assert "[[ref:care:iron-food]]" in text and "[[ref:care:iron-drinks]]" in text
     assert model.calls and not any(call["method"] == "stream" for call in model.calls)

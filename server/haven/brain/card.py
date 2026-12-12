@@ -236,7 +236,7 @@ def more_urgent(a: str | None, b: str | None) -> str | None:
     return a if CARE_ORDER.index(a) >= CARE_ORDER.index(b) else b
 
 
-def check_readings(card: AnswerCard, keep: Callable[[str], bool]) -> AnswerCard:
+def check_readings(card: AnswerCard, keep: Callable[[str], bool], *, result: bool = False) -> AnswerCard:
     """Filter secondary text, never suppress a call number or urgency level."""
     edits = {k: [s for s in getattr(card, k) if keep(s)] for k in _LISTS}
     possibilities = []
@@ -247,4 +247,12 @@ def check_readings(card: AnswerCard, keep: Callable[[str], bool]) -> AnswerCard:
                     ("why_it_fits", p.why_it_fits), ("why_it_may_not", p.why_it_may_not))
             }))
     reason = card.care_reason if keep(card.care_reason) else "Check the original results with a clinician."
+    if result:
+        edits["kind"] = "result"
+        if card.care in ("routine", "self_care"):
+            # A question about a test does not call for a list of diagnoses or
+            # reassurance that it is safe to wait. Preserve every escalation.
+            possibilities = []
+            reason = ("Check the date, units and reference range on the report. Ask how the result "
+                      "fits with symptoms and earlier tests.")
     return card.model_copy(update={**edits, "possibilities": possibilities, "care_reason": reason})

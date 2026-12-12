@@ -248,9 +248,18 @@ _RECOVERY = re.compile(
     r"\b(?:normal|in range|within (?:the |a )?(?:usual |normal |reference )?range)\b"
     r"[^.!?;]{0,105}\b(?:sign that|proves?|confirms?|shows?|means?|meaning|so)\b"
     r"[^.!?;]{0,54}\b(?:healthy|fine|improving|recovered|recovering|better|resolved|cured)\b", re.I)
+# A direction of change can be checked from records. Inferring improvement
+# in health from those results is a clinical judgment, even on a summary card.
+_INTERPRETED_CHANGE = re.compile(
+    r"\b(?:(?:your|his|her|their) (?:[\w-]+ ){0,3}(?:levels?|stores|function|labs?|results?|"
+    r"ana?emia|deficiency|condition|kidneys?|health|diabetes|ferritin|ha?emoglobin|a1c|blood sugar)"
+    r"|(?:these |those |the |your )?(?:latest |recent )?(?:labs?|(?:blood )?tests?|results?) "
+    r"(?:suggests?|indicates?|shows?|means?|confirms?|points? to))\b"
+    r"[^.!?;]{0,75}\b(?:improv(?:ed|ing|ement)|recover(?:ed|ing|y)|resolv(?:ed|ing)|"
+    r"getting better|back to normal|cured)\b", re.I)
 _UNCERTAIN = re.compile(
     r"\b(?:cannot|can['’]t|may not|does not|doesn['’]t|do not|don['’]t|whether|not necessarily|if)\b", re.I)
-_RECOVERY_NOTE = ("A result in range can’t tell us on its own whether a condition has improved "
+_RECOVERY_NOTE = ("A lab result alone can’t tell us whether a condition has improved "
                   "or what caused a change. Your clinician can interpret it alongside symptoms and earlier tests.")
 
 # Do not advise waiting for a routine visit with acute warning signs.
@@ -284,7 +293,7 @@ def result_caution(sentence: str) -> str | None:
     if _HB_COUNT.search(plain):
         return _HB_NOTE
     if not plain.endswith("?"):
-        if _RECOVERY.search(plain) and not _UNCERTAIN.search(plain):
+        if (_RECOVERY.search(plain) or _INTERPRETED_CHANGE.search(plain)) and not _UNCERTAIN.search(plain):
             return _RECOVERY_NOTE
         for pattern in (_CURRENT_USE, _ATTRIBUTED_USE, _RESPONSE_TO_MEDICINE):
             for match in pattern.finditer(plain):

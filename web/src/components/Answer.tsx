@@ -299,7 +299,22 @@ export const CARE: { [K in Care]: { title: string; tone: "urgent" | "discuss" | 
 
 const CARE_SCALE = ["At home", "Next visit", "This week", "Today", "Now"];
 
+function routineResult(card: AnswerCard): boolean {
+  return card.kind === "result" && (card.care === "self_care" || card.care === "routine");
+}
+
 export function CareLevel({ card }: { card: AnswerCard }) {
+  if (routineResult(card)) {
+    return (
+      <div className="care care-calm">
+        <div className="care-head">
+          <span className="care-kicker">Reading a test result</span>
+          <strong className="care-title">Bring the original report</strong>
+          <p className="care-reason">{card.care_reason}</p>
+        </div>
+      </div>
+    );
+  }
   // These checks describe what to ask, without declaring it safe to wait.
   if (card.kind === "medicine_check" && (card.care === "self_care" || card.care === "today")) {
     const missed = card.care === "today";
@@ -349,10 +364,10 @@ export function AnswerCardView({
     <section className="answer-card" aria-label="Summary">
       <CareLevel card={card} />
 
-      {card.possibilities.length ? (
+      {!routineResult(card) && card.possibilities.length ? (
         <div className="ac-section">
           <h3>What it could be</h3>
-          <p className="ac-note">Possibilities, most common first. Not a diagnosis.</p>
+          <p className="ac-note">These are possible explanations to discuss with a clinician.</p>
           <ul className="possibilities">
             {card.possibilities.map((p, i) => (
               <li key={i} className="possibility">

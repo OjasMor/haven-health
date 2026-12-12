@@ -63,8 +63,11 @@ def test_answer_stream_shape_and_persistence(family) -> None:
     text = "".join(e.data.text for e in events if e.event == "token")
     assert text.startswith(f"## {ANSWER_SECTIONS[0]}") and "haven-card" not in text
     summary = next(e.data for e in events if e.event == "summary")
-    assert summary.kind == "symptom"
+    # The fake model returned a headache differential. An LDL question
+    # stays a result explanation, including when the conversation reopens.
+    assert summary.kind == "result" and not summary.possibilities
     detail = v.get_conversation(conv.id)
+    assert detail.messages[-1].summary == summary
     assert [m.role for m in detail.messages] == ["user", "assistant"]
     assistant = detail.messages[1]
     assert assistant.summary is not None and assistant.sources

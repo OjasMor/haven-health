@@ -646,7 +646,7 @@ class HavenBrain:
                 # card alone; failing that, build one from the answer's own words.
                 run.card = await self._card_again(client, content, run, default_kind, emergency_number)
         if run.card is not None:
-            run.card = check_readings(run.card, run.filter.check_reading)
+            run.card = check_readings(run.card, run.filter.check_reading, result=kind == "result")
             if expecting:
                 run.card = care.pregnancy_card(run.card)
             yield SSEEvent.summary(run.card)
@@ -754,7 +754,7 @@ class HavenBrain:
             run.card = parse_card(run.filter.card_text, floor=None, call=emergency_number,
                                   default_kind="result")
             if run.card is not None:
-                run.card = check_readings(run.card, run.filter.check_reading)
+                run.card = check_readings(run.card, run.filter.check_reading, result=kind == "result")
                 yield SSEEvent.summary(run.card)
             for ev in await self._second_look_events(client, task, run, None, settings.second_look):
                 self.vault.check_access(member.id)

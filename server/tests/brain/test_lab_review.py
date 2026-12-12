@@ -588,3 +588,32 @@ async def test_history_handles_separate_units_missing_reports_and_critical_flag(
     msg = await history(v, a, "What is my latest ferritin result?")
     assert "<3 ng/mL" in msg.content and "marked critical" in msg.content
     assert not msg.sources[0].reading.comparable and msg.sources[0].reading.value is None
+
+
+
+@pytest.mark.parametrize("level", ["self_care", "routine", "today", "now"])
+async def test_result_explanations_do_not_offer_a_diagnosis_or_imply_recovery(family, level):
+    from haven.contracts import AnswerCard, Possibility
+
+    v, a, _ = family
+    add(v, a, "2025-02-03", 32, ref_low=15, ref_high=150)
+    question = "What else affects this test?"
+    claim = "Your iron levels appear to be improving based on your recent lab results."
+    card = AnswerCard(kind="general", care=level, care_reason=claim,
+                      possibilities=[Possibility(name="Iron deficiency anemia")],
+                      watch_for=["New symptoms"], ask_the_doctor=[question])
+    fake = FakeModelClient(answer="## What it could mean\n\nFerritin is related to stored iron. "
+                           + claim + "\n\n```haven-card\n" + card.model_dump_json() + "\n```\n", chunk_size=1)
+    c = v.create_conversation(ConversationCreate(member_id=a.id))
+    events = [e async for e in build_brain(v, FakeModelManager(doctor=fake)).answer(
+        c.id, "What does my ferritin tell me about iron?", member_id=a.id)]
+    text = "".join(e.data.text for e in events if e.event == "token")
+    summary = next(e.data for e in events if e.event == "summary")
+    assert claim not in text and claim not in summary.model_dump_json()
+    assert summary.care == level and summary.kind == "result"
+    assert summary.ask_the_doctor == [question] and summary.watch_for == ["New symptoms"]
+    assert summary.call == ("911" if level == "now" else None)
+    if level in ("self_care", "routine"):
+        assert not summary.possibilities
+    saved = v.get_conversation(c.id).messages[-1]
+    assert saved.summary == summary and claim not in saved.content
