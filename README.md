@@ -9,6 +9,7 @@ Your records and the medical model live on your Mac.</p>
 <a href="#try-it-with-a-fictional-family">Try the sample</a> ·
 <a href="#bring-your-records">Connect your records</a> ·
 <a href="#on-iphone">iPhone</a> ·
+<a href="#on-android">Android</a> ·
 <a href="docs/security.md">Privacy</a> ·
 <a href="docs/safety.md">Safety</a>
 </p>
@@ -82,6 +83,7 @@ different fields. Exported files are unencrypted. A clinic may need a different 
 | A few numbers | Enter results by hand, paste a table or import a [sample CSV](docs/example-labs.csv). Check each row before saving. |
 | Lab reports | Open a PDF, photo or scan. Compare extracted values and dates with the page. The Mac app can check a chosen local folder while the import window is open. |
 | Apple Health | Use an export ZIP or send selected readings from the [iPhone app](companion/README.md). |
+| Android | Download a portal report or bring over selected labs from the [Android source preview](android/README.md). |
 | A patient portal | Download a supported FHIR or C-CDA record, portal ZIP or report. [Instructions by portal](docs/importing.md) cover MyChart, VA, Kaiser, Quest, Labcorp and more. |
 | Other clinical files | Import a supported single-patient [HL7 v2 lab report](docs/importing.md#hl7-v2-lab-reports) or view DICOM imaging files. |
 
@@ -105,6 +107,21 @@ to seven days.
 Transfers are manual. The phone has no background sync. Medical model answers run on the
 Mac. Running on a physical phone needs Xcode, an Apple development team and the required
 entitlements. Device testing is still needed. There is no App Store or TestFlight build.
+
+## On Android
+
+| Look up a test | Select a date | Check what leaves your phone |
+| --- | --- | --- |
+| ![Haven’s guide to hemoglobin on Android](docs/readme/android-guide.png) | ![The same sample ferritin result on Android](docs/readme/android-low.png) | ![Android selection review before saving an encrypted file](docs/readme/android-check.png) |
+
+The **[Android source preview](android/README.md)** reads supported FHIR lab files and can
+request read-only access to lab results in Health Connect on compatible devices. Look up
+tests offline, check past readings and take a selection to your Mac in an encrypted ZIP.
+The app requests no internet permission. You choose where to save the file.
+
+These images come from Android framework tests with fictional records. The reader targets
+Android 8 and newer. Health Connect requires newer system support. The APK build and
+physical device flow are unverified. There is no published APK or Play Store build.
 
 ## One place for the family
 
@@ -175,6 +192,7 @@ make demo
 
 Use `make demo-installed` to try the sample with already downloaded models. Use `make test`,
 `make test-review` and `make test-companion` for server, browser and transfer checks.
+With JDK 21, `make test-android` adds the Android reader and encrypted file exchange.
 See the [architecture and build guide](docs/architecture.md) for prerequisites and more commands.
 
 The screenshots use fictional family records. Some sample scans are public-domain images

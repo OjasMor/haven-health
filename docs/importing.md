@@ -1,6 +1,6 @@
 # Getting your records into Haven
 
-You can [enter results by hand](#type-or-paste-results), [bring in a spreadsheet](#lab-spreadsheets), [check a folder](#incoming-reports), [transfer from iPhone](#apple-health-iphone) or download records from your portal. You never need to give Haven your portal password.
+You can [enter results by hand](#type-or-paste-results), [bring in a spreadsheet](#lab-spreadsheets), [check a folder](#incoming-reports), [transfer from iPhone](#apple-health-iphone), [bring labs from Android](#android-health-connect) or download records from your portal. You never need to give Haven your portal password.
 
 Open **Add a record**, choose the person and drop the file or select it on your Mac. Import one person's records at a time. When a file names more than one patient, separate it at the source. A file can still contain a second person's information that Haven fails to detect. Check the name, birth date and test date on every page.
 
@@ -13,6 +13,7 @@ Portals change their menus often, and every hospital sets up its portal a little
 | Lab table | One row per result with a header | CSV, TSV, or paste directly |
 | Lab information system | One final report for one person | [HL7 v2 ORU^R01](#hl7-v2-lab-reports) |
 | Apple Health (iPhone) | A full Apple export or a hand-picked group of readings | `export.zip` or [the companion](../companion/README.md) |
+| Android | Supported lab results selected in [Haven for Android](#android-health-connect) | Encrypted `Haven.zip` |
 | Paper report | Up to four pages in a transfer | iPhone companion scanner |
 | Epic MyChart (most hospitals) | A health summary or visit records | A `.zip` with XML records and a PDF inside |
 | athenahealth patient portal | Your health record (a "continuity of care document") | A `.zip` |
@@ -92,6 +93,18 @@ The field mapping follows the HL7 v2.5.1 descriptions of [message structure](htt
 In the native Mac app, choose **Check a folder** and select a small local folder for this person. While the sheet is open, Haven checks it every five seconds. Select up to 20 files and confirm before they enter the ordinary import queue. Closing the sheet stops the checks. Haven leaves the original files in place. The folder itself can be visible to other apps or sync services.
 
 Keep the folder to 500 entries or fewer and files to 32 MiB each. PDFs, photos, spreadsheets, HL7, JSON, XML, text and ZIP files are supported. Subfolders, hidden files, links and online-only items are skipped. If a file changes while you select it, let the download finish and select it again. For a larger export, use the ordinary file picker.
+
+## Android Health Connect
+
+The simplest way to bring in a clinic report is to download a PDF or [FHIR](https://hl7.org/fhir/R4/) file from the clinic on your Mac. Google’s [Health Connect backup](https://support.google.com/android/answer/15323271) omits medical records. A Health Connect database won’t supply your lab results.
+
+The optional [Haven for Android source preview](../android/README.md) can read a supported FHIR file or ask Health Connect for lab results on [compatible devices](https://developer.android.com/health-and-fitness/health-connect/medical-records/read-data). It requires a separate build. Check a test file first.
+
+1. Open a file or choose a Health Connect source on Android. Check that the results are yours.
+2. Tap **Choose results for Mac**, select up to 100 readings and review the exact fields. Choose **Save encrypted ZIP** and a folder you trust.
+3. Record the displayed code privately before leaving the app. Keep it separate from `Haven.zip`. If you lose the code, make a new file.
+4. Move the encrypted file to your Mac. Under **Add a record** select the correct person and drop in the ZIP. Type the code with all three dashes.
+5. Check the date, units, result, flag and status against the original before accepting any rows. The file has no patient name column.
 
 ## Apple Health (iPhone)
 

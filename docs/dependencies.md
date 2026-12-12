@@ -1,9 +1,11 @@
 # Dependencies
 
-Direct dependencies and selected bundled components. See [uv.lock](../server/uv.lock) and [pnpm-lock.yaml](../web/pnpm-lock.yaml) for exact package versions. The iPhone client links Apple platform frameworks including HealthKit, VisionKit, Network, Security, CryptoKit and Swift Charts. [XcodeGen](https://github.com/yonaskolb/XcodeGen) is a development tool used to refresh the checked-in project.
+Direct dependencies and selected bundled components. See [uv.lock](../server/uv.lock) and [pnpm-lock.yaml](../web/pnpm-lock.yaml) for exact package versions. The iPhone client links Apple platform frameworks including HealthKit, VisionKit, Network, Security, CryptoKit and Swift Charts. [XcodeGen](https://github.com/yonaskolb/XcodeGen) is a development tool used to refresh the checked-in project. The [Android dependency list](../android/dependencies.gradle) pins app and test libraries separately. [Gradle](https://gradle.org/) runs the build and [Robolectric](https://robolectric.org/) exercises Android framework code in tests.
 
 | Package | Used by | Licence | Why |
 |---|---|---|---|
+| [Gson](https://github.com/google/gson) 2.15.0 | Android | Apache-2.0 | Bounded JSON input for the Android lab reader and offline guide. |
+| [Zip4j](https://github.com/srikanth-lingala/zip4j) 2.12.0 | Android | Apache-2.0 | Password-encrypted AES-256 ZIP containing selected rows. |
 | [simplejson](https://simplejson.readthedocs.io/) 4.3.0 | selected reports | MIT OR AFL-2.1 | Preserves the original decimal scale of [FHIR JSON quantities](https://hl7.org/fhir/R4/json.html) when the source value is available. |
 | `sqlcipher3-wheels` 0.5.7 (bundles SQLCipher 4.12.0 community, SQLite 3.51.1) | vault | zlib/libpng (wrapper); SQLCipher community is BSD-style | Encrypted database with FTS5 and `contentless_delete`. |
 | `cryptography` 51.0.1 | vault | Apache-2.0 OR BSD-3-Clause | AES-256-GCM for stored originals and backups, HKDF, scrypt. |

@@ -946,7 +946,9 @@ function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => vo
               </ul>
             </div>
           ) : null}
-          <p className="soft small">Checked against each company's help pages in December 2026. Menus change: if your screen looks different, look for words like Download, Share, Records or Health summary.</p>
+          {guide.id === "android"
+            ? <p className="soft small">You can also open a clinic’s FHIR file on the phone without giving Haven access to Health Connect.</p>
+            : <p className="soft small">Checked against each company's help pages in December 2026. If menus change, look for Download, Share, Records or Health summary.</p>}
         </div>
       ) : null}
     </Sheet>

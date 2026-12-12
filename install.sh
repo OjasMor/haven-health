@@ -156,7 +156,17 @@ script_dir() {
 }
 
 fetch_code() {
-  local src="" stage="$HAVEN_HOME/app.new" here
+  local src="" stage="$HAVEN_HOME/app.new" here item
+  # Install the Mac runtime, docs, and fixtures used by "haven eval". The developer
+  # checkout can also contain private local settings, mobile signing files, test
+  # devices, caches and build products. Do not copy the whole checkout.
+  local files=(LICENSE DISCLAIMER.md SECURITY.md README.md install.sh uninstall.sh
+    server/README.md server/pyproject.toml server/uv.lock server/haven
+    server/tests/brain/data server/tests/brain/eval fixtures/generated/images/phone_photo_lab_report.jpg
+    macos/build.sh macos/build-docread.sh macos/info-plist.sh macos/make-fallback-app.sh
+    macos/Sources macos/Resources macos/icon companion/Shared
+    docs/security.md docs/safety.md docs/dependencies.md docs/importing.md docs/sources.md)
+  local archive=()
   rm -rf "$stage" "$HAVEN_HOME/app.old"
   mkdir -p "$stage"
   if [ -n "${HAVEN_SRC:-}" ]; then
@@ -167,14 +177,15 @@ fetch_code() {
   if [ -n "$src" ]; then
     [ -f "$src/server/pyproject.toml" ] || die "$src does not look like a copy of Haven."
     /usr/bin/tar -C "$src" \
-      --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
-      --exclude .pytest_cache --exclude .dev-vault --exclude .DS_Store --exclude 'macos/build' \
-      -cf - . | /usr/bin/tar -C "$stage" -xf - || die "could not copy Haven from $src."
+      --exclude __pycache__ --exclude .DS_Store --exclude '.env*' --exclude '*.db*' \
+      --exclude '*.gguf' --exclude '*.p12' --exclude '*.key' \
+      -cf - "${files[@]}" | /usr/bin/tar -C "$stage" -xf - || die "could not copy Haven from $src."
     ok "App code copied from $src"
   else
     local url="https://codeload.github.com/$HAVEN_REPO_OWNER/$HAVEN_REPO_NAME/tar.gz/refs/heads/$HAVEN_BRANCH"
     say "  Downloading Haven…"
-    curl -fsSL --retry 3 "$url" | /usr/bin/tar -C "$stage" -xzf - --strip-components 1 \
+    for item in "${files[@]}"; do archive+=("*/$item"); done
+    curl -fsSL --retry 3 "$url" | /usr/bin/tar -C "$stage" -xzf - --strip-components 1 "${archive[@]}" \
       || die "could not download Haven from $url."
     ok "App code downloaded ($HAVEN_REPO_OWNER/$HAVEN_REPO_NAME@$HAVEN_BRANCH)"
   fi
@@ -234,7 +245,7 @@ EOF
 # without it), refreshed at most every 30 days, never retried in a loop, and run through
 # the installed launcher:
 #   haven knowledge build   MedlinePlus health topics → knowledge/medlineplus.db (about 5 MB)
-#   haven medicines build   377 FDA drug labels from api.fda.gov, about 19 requests
+#   haven medicines build   506 FDA drug labels from api.fda.gov
 #                           → models/specialists/medicine-labels.sqlite (about 6 MB)
 # HAVEN_SKIP_REFERENCES=1 skips both (HAVEN_SKIP_MEDICINES=1 only the second).
 build_reference() {  # name ("health topics"), file it writes, launcher arguments...

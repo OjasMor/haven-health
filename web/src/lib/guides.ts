@@ -1,6 +1,5 @@
-// How to get records out of each place. Every entry was re-checked on December 8, 2026
-// against the company's own help pages (links and dates in docs/sources.md, "Getting your
-// records"), and the "gets" line agreed with the importers builder. Keep docs/importing.md in step.
+// Links and dates in docs/sources.md, "Getting your records".
+// Keep steps and supported files in sync with docs/importing.md.
 
 import type { IconName } from "../components/Icon";
 
@@ -37,6 +36,25 @@ export const GUIDES: Guide[] = [
     notes: [
       "The file can be hundreds of megabytes. Email often cannot carry it; AirDrop or Files can.",
       "On an iPad: tap Summary in the sidebar, then Profile at the top left, then Export All Health Data.",
+    ],
+  },
+  {
+    id: "android",
+    title: "Android",
+    short: "Lab reports and Health Connect",
+    icon: "iphone",
+    gets: "A report from your clinic or an encrypted Haven.zip with just the lab results you chose on Android.",
+    steps: [
+      "The easiest way is to sign in to your clinic on your Mac. Download a PDF or FHIR report for one person and drop it here.",
+      "If you built the Haven app for Android, you can also tap Choose Health Connect data on a supported phone. Allow lab results and choose one source.",
+      "Tap Choose results for Mac. Select your readings, review them and tap Save encrypted ZIP. Save to a trusted folder.",
+      "Keep the code separate. Make a private note of it before leaving the app. Move the ZIP to this Mac.",
+      "Choose the right person here, drop in Haven.zip and enter the code including all three dashes. Check each result before saving.",
+    ],
+    pitfall: "Google’s Health Connect backup leaves out medical records. If you have Health Connect.zip, get a report from your clinic instead.",
+    notes: [
+      "Haven for Android is a source preview. There is no Play Store download yet. Health Connect labs need a compatible phone and provider.",
+      "The file has no patient name column. Anyone with the ZIP and code can read the selected results.",
     ],
   },
   {

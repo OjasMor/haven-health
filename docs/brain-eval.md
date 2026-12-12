@@ -31,7 +31,11 @@ One 64 GB Apple silicon Mac ran the four Google MedGemma 2 configurations using 
 
 After these runs, a follow-up in the sample family showed a separate problem. The compact model’s explanation noted uncertainty about recovery but its summary suggested improvement from the same labs. [Result checks](../server/tests/brain/test_lab_review.py) now exercise the explanation, the displayed summary and the saved conversation for this case.
 
-The first three configurations ran before the name and trend checks described above were refined. BF16 ran after the refinements. Runs are sensitive to generation choices and runtime versions. A change of one or two passes on a small, repeatedly used set should carry little weight. The larger models need substantially more memory. No speed measurement here was made on a Mac with under 24 GB or with 96 GB or more.
+The first three configurations ran before the name and trend checks described above were refined. BF16 ran after the refinements.
+
+A repeat after those changes gave **44/48, 48/48 and 48/48** on family questions for E4B, 26B Q4_K_M and 26B Q8_0 respectively. All three passed **6/6** on the selected labs. The median family completion times were 9.4, 12.5 and 15.3 seconds. The same four E4B medicine checks still failed. These are regression results for the same questions used in development.
+
+Runs are sensitive to generation choices and runtime versions. A change of one or two passes on a small, repeatedly used set should carry little weight. The larger models need substantially more memory. No speed measurement here was made on a Mac with under 24 GB or with 96 GB or more.
 
 ## Emergency checks
 

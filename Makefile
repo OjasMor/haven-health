@@ -8,7 +8,7 @@ DEV_PORT  ?= 8765
 DEV_TOKEN ?= dev
 DEV_VAULT ?= $(CURDIR)/.dev-vault
 
-.PHONY: dev demo demo-installed web test test-review test-companion test-sample serve setup
+.PHONY: dev demo demo-installed web test test-review test-companion test-android test-sample serve setup
 
 setup:
 	cd server && uv sync --all-extras
@@ -46,6 +46,11 @@ test-sample: web
 test-companion:
 	cd server && uv run --all-extras python ../companion/glossary.py --check
 	companion/tests.sh --vault
+
+# JDK 21, no Android SDK. Exercise the phone reader and the Mac import queue together.
+test-android:
+	cd server && uv run --all-extras python ../companion/glossary.py --check
+	cd server && uv run --all-extras python ../android/exchange.py
 
 serve:
 	cd server && uv run --all-extras haven serve

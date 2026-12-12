@@ -1,6 +1,6 @@
 # How Haven handles your family's records
 
-Haven keeps one encrypted family vault on your Mac. Reading a report, comparing results, searching and asking a downloaded model all work offline. Haven has no accounts, analytics service or hosted inference endpoint. You control imports, [iPhone transfers](#iphone-transfers), backups, printing and exports.
+Haven keeps one encrypted family vault on your Mac. Reading a report, comparing results, searching and asking a downloaded model all work offline. Haven has no accounts, analytics service or hosted inference endpoint. You control imports, [iPhone transfers](#iphone-transfers), [Android files](#android-files), backups, printing and exports.
 
 Before adding real records, use a private macOS account, enable FileVault and check the vault and key storage shown in **Settings → Privacy**. Keep an encrypted backup and its passphrase in separate places. Consider who has access to this Mac, your phone, the original files and any copies.
 
@@ -75,6 +75,14 @@ Each [invitation](../companion/Shared/Pairing.swift) contains a fresh recipient 
 For a visit the phone first sends a sealed return invitation. The Mac displays the phone's comparison digits and checks the selected report again before encrypting it for that phone. Acknowledgments are authenticated. If the connection fails after sending, check the receiving device before retrying. There is no automatic deletion on the other device.
 
 The iPhone requests read-only access to chosen Apple Health categories. Review and scan sessions clear when backgrounded. A visit can be viewed once or explicitly saved for seven days. [Saved copies](../companion/Haven/VisitStorage.swift) use AES-GCM, complete file protection and a [passcode-bound, device-only Keychain key](https://developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly) requiring user presence. The encrypted file is excluded from backups. Expiry is checked on the device and cleanup runs when the app checks the copy. This does not guarantee physical erasure at an exact clock time. Choose **Remove copy** to remove it sooner. Anyone able to authenticate on this phone may be able to read it. Haven does not control Apple Health's own sync or backup settings.
+
+## Android files
+
+The [Android source preview](../android/README.md#privacy-boundaries) reads one supported FHIR file or a single Health Connect source on request. It has no Internet permission. Its system file picker can still use cloud providers. Choose a local folder if you want the file to remain on your device.
+
+Each selected export gets its own random code. The Android app creates an encrypted ZIP in memory and sends only the encrypted archive to the chosen provider. Archive size and entry names are visible. The protected results and dates can still identify someone. Keep the code separate from the archive. Copies of both remain useful after the review clears.
+
+The Mac stages decrypted content during import. Check the person before accepting the results. Remove unwanted exported files and codes on each device and check what your file provider keeps. The Android reader and Mac exchange have been exercised with fictional data. Real phones and providers still need testing.
 
 ## Backups
 

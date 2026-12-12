@@ -13,7 +13,7 @@ afterEach(() => {
 
 describe("how to get your records", () => {
   it("gives every source a file, steps and the usual pitfall, in plain words", () => {
-    expect(GUIDES.map((g) => g.id)).toEqual(["apple-health", "lab-csv", "lab-hl7", "mychart", "athena", "oracle", "ecw", "fmh", "nextgen", "meditech", "va", "quest", "labcorp", "kaiser", "imaging", "paper"]);
+    expect(GUIDES.map((g) => g.id)).toEqual(["apple-health", "android", "lab-csv", "lab-hl7", "mychart", "athena", "oracle", "ecw", "fmh", "nextgen", "meditech", "va", "quest", "labcorp", "kaiser", "imaging", "paper"]);
     for (const g of GUIDES) {
       expect(g.gets.length, g.id).toBeGreaterThan(10);
       expect(g.steps.length, g.id).toBeGreaterThanOrEqual(3);
@@ -23,6 +23,18 @@ describe("how to get your records", () => {
     }
     // Apple Health keeps one step per drawing (AppleHealthStep draws six).
     expect(GUIDES[0]!.steps).toHaveLength(6);
+  });
+
+  it("distinguishes the Android preview from Google’s backup", async () => {
+    fakeServer([member("m1", "Maya Rivera", "Me")], () => undefined);
+    const { el } = await mount(<SourceGuides />);
+    await click(button(el, /Android/));
+    const text = document.body.textContent;
+    expect(text).toContain("source preview");
+    expect(text).toContain("Health Connect backup leaves out medical records");
+    expect(text).toContain("Keep the code separate");
+    expect(text).toContain("Haven.zip");
+    expect(text).toContain("Download a PDF or FHIR report");
   });
 
   it("says the same thing about passwords for Kaiser and MyChart, and never to unzip", () => {

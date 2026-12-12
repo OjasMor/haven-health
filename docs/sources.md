@@ -355,9 +355,11 @@ report's own range is used.
 
 ## Getting your records (Add a record → How to get your records, `web/src/lib/guides.ts`)
 
-Every entry was re-checked on 2026-12-08 against the company's own help pages (fetched that
-day), with third-party pages used only to corroborate. Where a portal is set up differently by
-each organisation, or the sources disagree, the guide says "your portal may call this…".
+The Android guide follows Google’s [Health Connect backup limitations](https://support.google.com/android/answer/15323271) and [medical records API](https://developer.android.com/health-and-fitness/health-connect/medical-records/read-data). The steps for transferring selected rows refer to the [Haven Android source preview](../android/README.md). Tests exercise Android framework code on the JVM. Device and provider behavior is unverified.
+
+Both the Mac and Android readers compare relative patient references against the service path on REST entries, following [FHIR R4 Bundle reference resolution](https://hl7.org/fhir/R4/bundle.html#references). Neither fetches these addresses. A bare resource may lack a service path. A matching identifier cannot prove who the document belongs to.
+
+The portal entries below were checked on 2026-12-08 against the company’s own help pages. Third-party pages were used only to corroborate. Menus and exports vary by organisation.
 
 | Source | Checked against (fetched 2026-12-08) | Not confirmed from a primary source |
 |---|---|---|
