@@ -358,6 +358,8 @@ export function AnswerCardView({
 }) {
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [additions, add] = useState<string[] | null>(null);
+  // Older saved result cards may include a home plan inferred from a lab alone.
+  const atHome = routineResult(card) ? [] : card.at_home;
   const remaining = card.ask_the_doctor.filter((q) => !added.has(q));
   const said = (t: string | null | undefined) => !!t && !/^(none|n\/a|-|nothing)\.?$/i.test(t.trim());
   return (
@@ -395,13 +397,13 @@ export function AnswerCardView({
         </div>
       ) : null}
 
-      {card.at_home.length || card.watch_for.length ? (
+      {atHome.length || card.watch_for.length ? (
         <div className="ac-two">
-          {card.at_home.length ? (
+          {atHome.length ? (
             <div className="ac-section">
               <h3>At home</h3>
               <ul className="ac-list">
-                {card.at_home.map((t, i) => (
+                {atHome.map((t, i) => (
                   <li key={i}>{t}</li>
                 ))}
               </ul>

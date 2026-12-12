@@ -131,6 +131,7 @@ class AnswerFilter:
     medicine_flags: list[str] = field(default_factory=list)
     readings: ReadingCheck | None = None
     pregnancy_nausea: bool = False
+    explaining_result: bool = False
     reading_flags: list[Mismatch] = field(default_factory=list)
     raw: str = ""  # everything the model wrote (for checks), card included
     _pending: str = ""  # not yet released
@@ -430,7 +431,7 @@ class AnswerFilter:
             elif generated and not self.check_reading(part):
                 safe = "I couldn’t match one detail to these readings. Please check the linked results."
             else:
-                safe = result_caution(part)
+                safe = result_caution(part, explaining_result=generated and self.explaining_result)
                 if not safe:
                     out.append(part)
                     continue

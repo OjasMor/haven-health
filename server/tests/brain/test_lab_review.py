@@ -591,7 +591,7 @@ async def test_history_handles_separate_units_missing_reports_and_critical_flag(
 
 
 
-@pytest.mark.parametrize("level", ["self_care", "routine", "today", "now"])
+@pytest.mark.parametrize("level", ["self_care", "routine", "this_week", "today", "now"])
 async def test_result_explanations_do_not_offer_a_diagnosis_or_imply_recovery(family, level):
     from haven.contracts import AnswerCard, Possibility
 
@@ -601,7 +601,7 @@ async def test_result_explanations_do_not_offer_a_diagnosis_or_imply_recovery(fa
     claim = "Your iron levels appear to be improving based on your recent lab results."
     card = AnswerCard(kind="general", care=level, care_reason=claim,
                       possibilities=[Possibility(name="Iron deficiency anemia")],
-                      watch_for=["New symptoms"], ask_the_doctor=[question])
+                      at_home=["Keep a daily diary"], watch_for=["New symptoms"], ask_the_doctor=[question])
     fake = FakeModelClient(answer="## What it could mean\n\nFerritin is related to stored iron. "
                            + claim + "\n\n```haven-card\n" + card.model_dump_json() + "\n```\n", chunk_size=1)
     c = v.create_conversation(ConversationCreate(member_id=a.id))
@@ -614,6 +614,51 @@ async def test_result_explanations_do_not_offer_a_diagnosis_or_imply_recovery(fa
     assert summary.ask_the_doctor == [question] and summary.watch_for == ["New symptoms"]
     assert summary.call == ("911" if level == "now" else None)
     if level in ("self_care", "routine"):
-        assert not summary.possibilities
+        assert not summary.possibilities and not summary.at_home
+    else:
+        assert summary.at_home == card.at_home
     saved = v.get_conversation(c.id).messages[-1]
     assert saved.summary == summary and claim not in saved.content
+
+
+@pytest.mark.parametrize("line,wrong", [
+    ("Ask about the reasons for the slight increase in the March reading and if a repeat test is needed.", True),
+    ("What could explain the drop in the earlier result?", True),
+    ("Why did the November reading increase?", True),
+    ("The November value fell slightly.", False),
+    ("The second reading increased.", True),
+    ("Daniel's March test was higher than the November reading.", False),
+    ("The March reading is lower than the later one.", True),
+    ("The reading from November was slightly higher than the one from March.", True),
+    ("The result in March was a little higher than in November.", False),
+    ("The later result was lower than the earlier one.", False),
+    ("The first result is higher than the top of the range.", False),
+    ("Both results are higher than the reference interval.", False),
+    ("If the November reading increased, what would it mean?", False),
+    ("Ask whether the November value rose.", False),
+    ("The increase in the upper limit could make the flags look different.", False),
+    ("The increase in the first week could have many causes.", False),
+    ("The reading from March 2024 was lower than the later one.", False),
+    ("The first results were higher than the second opinion indicated.", False),
+    ("Blood glucose can change during the day.", False),
+])
+async def test_two_selected_dates_have_a_baseline_and_a_direction(family, line, wrong):
+    from haven.contracts import AnswerCard
+
+    v, a, _ = family
+    first = add(v, a, "2026-03-31", 5.8, "Hemoglobin A1c", "%")
+    last = add(v, a, "2026-11-05", 5.7, "Hemoglobin A1c", "%")
+    card = AnswerCard(kind="result", care="routine", care_reason="", ask_the_doctor=[line])
+    fake = FakeModelClient(answer="## What it could mean\n\n" + line + "\n\n"
+                           + "```haven-card\n" + card.model_dump_json() + "\n```\n", chunk_size=1)
+    chat = v.create_conversation(ConversationCreate(member_id=a.id))
+    events = [e async for e in build_brain(v, FakeModelManager(doctor=fake)).answer(
+        chat.id, "Explain these two results.", member_id=a.id, lab_ids=[last.id, first.id])]
+    text = "".join(e.data.text for e in events if e.event == "token")
+    summary = next(e.data for e in events if e.event == "summary")
+    assert ("couldn’t match" in text) is wrong
+    assert (line in text) != wrong
+    assert bool(summary.ask_the_doctor) != wrong
+    saved = v.get_conversation(chat.id).messages[-1]
+    assert (line in saved.content) != wrong
+    assert saved.summary == summary

@@ -67,7 +67,9 @@ TYPE_GUIDANCE = {
         "- Keep this explanation to a few sentences. No recap of the numbers. Explain the "
         "meaning of the result in this context, an uncertainty, and a practical next step. "
         "Keep unrelated conditions out. Use kind result in the card and put one or two "
-        "specific questions about interpretation or follow-up in ask_the_doctor."
+        "specific questions about interpretation or follow-up in ask_the_doctor. For routine "
+        "results leave at_home empty. If monitoring is relevant, ask whether it is needed "
+        "instead of proposing a schedule."
     ),
     "medicine": "- What the medicine is for and how it works in plain words, common side effects, and serious ones to watch for. Point to the pharmacist for timing, interactions and doses. The prescription as recorded is already shown. Do not repeat its dose or schedule. Never assume a medicine caused a change, is working or is still taken. Do not infer a personal treatment target or individual risk from a lab range. Never suggest changing a prescription.\n- Use \"kind\": \"general\" in the card and leave \"possibilities\" empty unless the question is about a symptom. For a question about giving an everyday medicine at home (for example a fever medicine for a child), the card's \"care\" is \"self_care\" unless something in the question needs a doctor; put \"see a doctor if it lasts more than a couple of days or gets worse\" in \"watch_for\" instead.",
     "general": "- Answer the question directly and practically, using the records where they help.\n- Use \"kind\": \"general\" in the card; \"possibilities\" may be empty.",
@@ -78,7 +80,7 @@ CASUAL_SYSTEM = """You are Haven, a warm family health companion that runs priva
 
 EXPLAIN_TASK = """Explain this one result to the family in plain words: [{alias}] {line}
 
-The family already sees the result itself, written by Haven (RECORDS SECTION). Write only "## {mean}": explain the purpose of the test, what can and cannot be inferred from the available readings, and a useful question for the clinician. Avoid speculative causes. Refer to the numbers in words ("this result"), do not repeat them. Use "kind": "result" in the card."""
+The family already sees the result itself, written by Haven (RECORDS SECTION). Write only "## {mean}": explain the purpose of the test, what can and cannot be inferred from the available readings, and a useful question for the clinician. Avoid speculative causes. Refer to the numbers in words ("this result"), do not repeat them. Use "kind": "result" in the card. For routine results leave at_home empty. Ask whether monitoring is needed rather than proposing a schedule."""
 
 SECOND_LOOK_SYSTEM = """You check a draft answer written by a family health app, before the family relies on it. You see the question, the facts the app was given, and the draft. Be strict, brief and fair: only flag real problems.
 

@@ -282,7 +282,25 @@ _USE_NOTE = ("A prescription in a record can’t tell us what’s being taken no
              "on the test date. Check the medicine and timing with your clinician.")
 
 
-def result_caution(sentence: str) -> str | None:
+# A1c alone does not set a home testing schedule. A direct instruction about
+# routine monitoring differs from a warning, a question or an existing plan.
+# https://www.niddk.nih.gov/health-information/diabetes/overview/managing-diabetes
+_GLUCOSE_CHECK = re.compile(
+    r"^(?:please |(?:you|he|she|they) (?:should |can |could |need to |needs to ))?"
+    r"(?:(?:start|consider|try|continue) )?"
+    r"(?:check(?:ing)?|track(?:ing)?|monitor(?:ing)?|test(?:ing)?|record(?:ing)?|keep(?:ing)? track of) "
+    r"(?:[\w-]+ ){0,4}(?:blood sugar|(?:blood )?glucose)\b", re.I)
+_ROUTINE_CHECK = re.compile(
+    r"\b(?:regularly|routinely|daily|each (?:morning|day)|every (?:morning|day|night)|"
+    r"(?:once|twice|times) (?:a|per) day|at home|before (?:meals|breakfast)|after meals)\b", re.I)
+_CHECK_WARNING = re.compile(
+    r"\b(?:doctor|clinician|plan|directed|advised|prescribed|symptoms?|feel|low|urgent(?:ly)?|"
+    r"call|now|immediately|right away|emergency|seek|help)\b", re.I)
+_MONITOR_NOTE = ("Ask your care team whether to check blood sugar at home, how often, "
+                 "and which readings should prompt a call.")
+
+
+def result_caution(sentence: str, *, explaining_result: bool = False) -> str | None:
     plain = _readable(sentence)
     if _ACUTE.search(plain) and _DEFER.search(plain) and not _DONT_WAIT.search(plain):
         return _ACUTE_NOTE
@@ -293,6 +311,9 @@ def result_caution(sentence: str) -> str | None:
     if _HB_COUNT.search(plain):
         return _HB_NOTE
     if not plain.endswith("?"):
+        if (explaining_result and _GLUCOSE_CHECK.search(plain) and _ROUTINE_CHECK.search(plain)
+                and not _CHECK_WARNING.search(plain)):
+            return _MONITOR_NOTE
         if (_RECOVERY.search(plain) or _INTERPRETED_CHANGE.search(plain)) and not _UNCERTAIN.search(plain):
             return _RECOVERY_NOTE
         for pattern in (_CURRENT_USE, _ATTRIBUTED_USE, _RESPONSE_TO_MEDICINE):

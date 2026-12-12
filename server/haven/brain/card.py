@@ -253,6 +253,7 @@ def check_readings(card: AnswerCard, keep: Callable[[str], bool], *, result: boo
             # A question about a test does not call for a list of diagnoses or
             # reassurance that it is safe to wait. Preserve every escalation.
             possibilities = []
+            edits["at_home"] = []
             reason = ("Check the date, units and reference range on the report. Ask how the result "
                       "fits with symptoms and earlier tests.")
     return card.model_copy(update={**edits, "possibilities": possibilities, "care_reason": reason})

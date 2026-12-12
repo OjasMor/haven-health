@@ -1024,3 +1024,32 @@ def test_general_variation_is_different_from_claiming_a_personal_pattern(line, w
                 trend_text=None, date="2025-03-13", line="",
                 points=[("2024-01-18", 125), ("2025-03-13", 135)])
     assert bool(ReadingCheck([f]).mismatch(line)) == wrong
+
+
+@pytest.mark.parametrize("line", [
+    "Keep track of your daily blood sugar readings if you have a monitor.",
+    "**Check** your blood glucose regularly.",
+    "You should start monitoring your glucose levels at home.",
+    "Test your blood sugar every morning.",
+    "Record your glucose twice a day.",
+])
+def test_routine_glucose_checks_need_an_individual_plan(line):
+    f = AnswerFilter(_aliases(), explaining_result=True)
+    text = "".join(f.feed(ch) for ch in line) + f.finish()
+    assert line not in text and "how often" in text
+    assert f.softened == [line]
+
+
+@pytest.mark.parametrize("line", [
+    "Ask your clinician whether to check your glucose at home.",
+    "Should I check my blood sugar daily?",
+    "If you feel shaky, check your blood sugar now.",
+    "Follow the instructions your doctor gave you to check your blood sugar daily.",
+    "Some people check their blood sugar daily.",
+    "Glucose and A1c capture changes over different time periods.",
+    "Do not start testing your glucose every day without a plan.",
+    "Check your glucose at home if you have symptoms and call for help immediately.",
+])
+def test_glucose_monitoring_questions_and_warnings_remain(line):
+    f = AnswerFilter(_aliases(), explaining_result=True)
+    assert f.feed(line) + f.finish() == line

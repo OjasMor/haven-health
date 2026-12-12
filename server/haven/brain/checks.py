@@ -528,6 +528,64 @@ def _change_fits(f: LabFact, claim: re.Match[str], end: re.Match[str] | None = N
     return abs(delta) == float(raw)
 
 
+class _SelectedPair:
+    """In one pair, 'the second reading' has an unambiguous meaning.
+
+    An earlier reading can be higher than a later one, but it can't have
+    *increased* without a baseline. Check the premise of a visit question
+    too. Do not apply this shorthand to several tests or a whole chart.
+    """
+
+    _comparison = re.compile(
+        r"@(first|second) (?:is|was) (?:slightly |a little |much )?(higher|lower) than @(first|second)\b")
+    _change = re.compile(
+        r"(?:\b(increase|rise|drop|fall|decrease|decline) in @(first|second)|"
+        r"@(first|second) (?:has )?(rose|risen|increase[ds]?|went up|fell|fallen|"
+        r"drop(?:ped)?|decrease[ds]?|declined?|went down))\b")
+    _conditional = re.compile(r"\b(?:if|whether|suppose|imagine|not|didn['’]t|never)\b")
+
+    def __init__(self, fact: LabFact):
+        self.fact = fact
+        (first, old), (last, new) = fact.points
+        self.delta = new - old
+
+        def labels(date: str) -> set[str]:
+            month = month_year(date)
+            return {date, long_date(date), month, month.split()[0], date[:4]}
+
+        # Omit shared labels (for example, two visits in March).
+        earlier, later = labels(first), labels(last)
+        self.names = {"first": "first", "earlier": "first", "second": "second", "later": "second",
+                      **{k.lower(): "first" for k in earlier - later},
+                      **{k.lower(): "second" for k in later - earlier}}
+        names = "|".join(map(re.escape, sorted(self.names, key=len, reverse=True)))
+        noun = r"(?:reading|result|value|test|one)"
+        self.label = re.compile(
+            rf"\b(?:the )?(?:({names}) {noun}|{noun} (?:in|from|on) ({names})(?![ ,]+\d)|"
+            rf"(?<=than )in ({names})(?![ ,]+\d))\b")
+
+    def mismatch(self, sentence: str) -> Mismatch | None:
+        def replace(m: re.Match[str]) -> str:
+            return "@" + self.names[m[1] or m[2] or m[3]]
+
+        text = self.label.sub(replace, sentence.lower())
+        for claim in self._comparison.finditer(text):
+            if self._conditional.search(text[:claim.start()]):
+                continue
+            a, direction, b = claim.groups()
+            delta = self.delta if a == "second" else -self.delta
+            if a == b or not (delta > 0 if direction == "higher" else delta < 0):
+                return Mismatch(self.fact.name, sentence[:200])
+        for claim in self._change.finditer(text):
+            if self._conditional.search(text[:claim.start()]):
+                continue
+            noun, target, subject, verb = claim.groups()
+            up = (noun or verb).startswith(("increas", "ris", "ros", "went up"))
+            if (target or subject) == "first" or not (self.delta > 0 if up else self.delta < 0):
+                return Mismatch(self.fact.name, sentence[:200])
+        return None
+
+
 class ReadingCheck:
     """Match an explicit result to its own test and unit before displaying it.
 
@@ -536,7 +594,7 @@ class ReadingCheck:
     direct claims with known test names. Never infer values from inequalities.
     """
 
-    def __init__(self, facts: list[LabFact], people: tuple[str, ...] = ()):
+    def __init__(self, facts: list[LabFact], people: tuple[str, ...] = (), *, selected: bool = False):
         from haven.knowledge import labs
 
         # A named claim in a family answer must match that person's own
@@ -545,6 +603,10 @@ class ReadingCheck:
         self.by_name: dict[str, list[LabFact]] = {}
         self.pressures = [f for f in facts if f.value2 is not None]
         self.trends = [f for f in facts if f.value2 is None and len(f.points) >= 2]
+        self.pair = None
+        if (selected and len(facts) == 2 and len(self.trends) == 1 and len(self.trends[0].points) == 2
+                and len({(f.member_name, f.key) for f in facts}) == 1 and all(f.date for f in facts)):
+            self.pair = _SelectedPair(self.trends[0])
         for fact in facts:
             if fact.value2 is not None:  # paired pressures have their own syntax
                 continue
@@ -601,6 +663,10 @@ class ReadingCheck:
     def mismatch(self, text: str) -> Mismatch | None:
         if self.trends and (issues := shape_mismatches(text, self.trends, self.owners)):
             return issues[0]
+        if self.pair:
+            for sentence in _sentences(re.sub(r"[*_`]", "", text)):
+                if issue := self.pair.mismatch(sentence):
+                    return issue
         if (self.pattern is None and not self.pressures) or not re.search(r"\d", text):
             return None
         text = re.sub(r"\[\[(?:record|ref):[^\]]+\]\]|[*_\x60]", "", text)
