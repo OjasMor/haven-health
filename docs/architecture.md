@@ -1,80 +1,78 @@
 # How Haven is built
 
-Haven is a Mac app with three parts that all run on your computer: a small native shell, a
-local server that holds the records and does the reading, and a web interface the shell
-displays. Nothing listens on the network beyond `127.0.0.1`.
+Haven has a Mac record service, a locally bundled interface, an optional native shell and a separate iPhone app. The same HTTP API and production bundle serve the native window, browser edition and isolated sample family. Health questions never need a hosted inference service.
 
-```
-Haven.app (Swift)                 macos/
-  └─ starts and talks to ──▶  local server (Python, FastAPI)      server/haven/
-                                 ├─ vault: encrypted SQLite + original files
-                                 ├─ importers: read what you drop in
-                                 ├─ knowledge: ranges, calculators, health topics
-                                 ├─ specialists: tagger, privacy filter, medicine labels
-                                 ├─ brain: answers, emergency checks, second look
-                                 └─ runtime: starts and stops the local models
-  └─ displays ──────────────▶  interface (React)                  web/
+```text
+iPhone app                    Mac app (Swift, WKWebView)
+  └── one local transfer ────► native approval sheet
+  ◄── selected visit copy ────┘     │
+                                    │ authenticated loopback requests
+React app in WKWebView or browser ──┼──► FastAPI
+                                         ├── SQLCipher and encrypted originals
+                                         ├── import and review queue
+                                         ├── knowledge and deterministic calculations
+                                         └── answer service ──► local llama-server
 ```
 
 ## The parts
 
-| Path | What it does |
-|---|---|
-| `macos/` | The app window, file drops, "Open With", Touch ID, printing. It starts the server and passes it a one-time token; the interface cannot be reached from a browser. `Sources/DocRead` is a small helper that uses Apple's document recognition to find tables in a photo. |
-| `server/haven/db/` | The vault. SQLite encrypted with SQLCipher, the key in the Keychain; original files are stored encrypted beside it. Schema migrations, backup and restore, delete everything. |
-| `server/haven/importers/` | One reader per kind of file: Apple Health exports, C-CDA and FHIR records from patient portals, PDFs, text, DICOM imaging, photos. A queue reads files in the background, works out who each is for, merges facts that are already there, and holds anything read from a picture until you have checked it. |
-| `server/haven/knowledge/` | Things worked out by ordinary code from published sources: usual ranges for adults and children, flags, trends, kidney function, BMI, growth percentiles. Bundled MedlinePlus health topics. |
-| `server/haven/specialists/` | Small single-purpose helpers: a condition and medicine tagger for clinical notes, a privacy filter, and a reference built from FDA drug labels. |
-| `server/haven/brain/` | Answers. Collects the relevant records, checks for an emergency by rule and by model, writes the "what your records show" part in code, asks the model for the rest, then checks the answer: numbers against the records, no medicine instructions, and a second look that must quote what it objects to. |
-| `server/haven/runtime/` | Downloads models when you ask, and runs them with `llama-server` from llama.cpp, one at a time, on loopback only. |
-| `server/haven/contracts.py` | The shapes the server and the interface agree on. `web/src/api/types.ts` mirrors it. |
-| `web/` | The interface: Today, Ask, Family, Records, Health, Medicines, Visits, Add a record, Settings. `pnpm dev` runs it against built-in sample data with no server. |
-| `fixtures/` | Made-up records used by tests: generated files and public samples, each with its source. |
-| `install.sh` | The one-line installer. Downloads the app code and a private Python, builds the app, and fetches the model that fits the Mac's memory. |
+| Code | Responsibility |
+| --- | --- |
+| [macos](../macos/) | Starts the server and checks the origin, handles files, printing, authentication and transfer sheets. The optional DocRead helper uses Apple's page structure recognition on supported systems. |
+| [companion](../companion/README.md) | SwiftUI, read-only HealthKit, test lookup, document capture, protected visit copy and the shared transfer protocol. |
+| [db](../server/haven/db/) | Schema 9, migrations, SQLCipher, authenticated file encryption, profile sessions, reports, portable backups, restore and erase. |
+| [importers](../server/haven/importers/) | Patient and date checks, duplicate detection, format-specific parsing, review and correction. |
+| [knowledge](../server/haven/knowledge/) | Catalog of tests and aliases, ranges, unit conversions, calculators, short reading guides, care notes and a local MedlinePlus index. |
+| [specialists](../server/haven/specialists/) | Optional note tagging and privacy helpers, medicine names and the label index. |
+| [brain](../server/haven/brain/) | Risk screening, fact selection, calculated comparisons, model prompts, streamed checks, citations, visit briefs and follow-up review. |
+| [runtime](../server/haven/runtime/) | Model selection, downloads, resident memory budget, local server lifecycle and streaming. |
+| [contracts.py](../server/haven/contracts.py) and [types.ts](../web/src/api/types.ts) | Wire formats. Update the two together. |
+| [web](../web/) | React UI, keyboard and pointer interactions, accessible charts, review tools and the isolated tour. The installer ships [webdist](../server/haven/webdist/). |
+| [install.sh](../install.sh) | Uses a private Python environment and an available or downloaded llama.cpp runtime. Builds the native Mac app with a suitable Swift toolchain or a browser launcher otherwise. |
 
-## Principles the code holds to
+## Follow one result
 
-- **Records never leave the Mac.** The server binds to `127.0.0.1`. The only network use is
-  a download you start, or opening a source link you click.
-- **Nothing downloads by itself.** Every download is listed with its size and waits for a
-  click.
-- **Numbers come from code, not from a model.** Ranges, flags, trends and calculations are
-  ordinary code with a cited source. The model explains; it does not compute.
-- **Every fact keeps its source.** A record knows which file it came from, and where a value
-  was read from a picture, which words on the page.
-- **Reading a picture can go wrong, so it waits.** Nothing read from a photo or scan is
-  added until a person has compared it with the picture. Anything uncertain needs its own
-  tick.
-- **A person's own entries win.** An import never silently changes something you typed or
-  confirmed; it proposes, or asks "Same?".
-- **Structured downloads are trusted; mentions are suggestions.** A portal's own record goes
-  straight in. Something only mentioned in a clinician's note is offered as a question with
-  the sentence it came from.
-- **Emergencies come first.** Every message is checked before anything else is shown.
-- **No medicine instructions.** Haven does not say to start, stop or change a medicine, or
-  give a dose.
-- **Say what is not known.** Tests on held-back data are published with their failures in
-  [safety.md](safety.md) and [brain-eval.md](brain-eval.md); what is still wrong is in
-  [known-issues.md](known-issues.md).
+1. **Receive.** The user selects files, shares an iPhone snapshot, scans paper, or enters a table. The folder sheet checks the chosen directory only while open. The phone uses a separate Bonjour service and short-lived encrypted transfer. Neither interface exposes the vault service to the LAN.
+2. **Read.** The [queue](../server/haven/importers/queue.py) routes formats and checks identity hints. A confirmed mixed-patient file stops. Some structured facts can enter directly. Photo extractions, spreadsheet rows, HL7 observations and uncertain readings take the review path. Typed and pasted rows are validated separately on preview and save.
+3. **Verify.** A held row stays out of normal queries. A reviewer can compare the exact source page with the proposed test, value, date and interval. The page service renders a bounded preview on demand after checking access. [PDFium calls](../server/haven/importers/pdf_pages.py) share a process-wide lock.
+4. **Group.** The [vault](../server/haven/db/store.py) builds series by person, test and compatible units. A reading keeps its original unit, date, flag, range origin, revision status and source. A limit such as `<5` stays text. The latest interval is never applied to the entire history.
+5. **Compare.** Health offers a report view, a date grid and test details. [Selection](../server/haven/selected_labs.py) resolves up to eight record IDs again on the server. Both [Ask](../server/haven/brain/selection.py) and [selective reports](../server/haven/db/lab_report.py) use this check. Reports contain only explicitly eligible fields and omit name and provider by default.
 
-## Models
+## Follow one question
 
-The main helper is Google's MedGemma 2, in the size that fits the Mac's memory. It reads
-pictures as well as text. Which models were tried, which were left out and why is in
-[specialists.md](specialists.md). Model files are never part of this repository.
+- Ask screens the user's words before waiting on attachments. A recognized immediate emergency uses fixed instructions. An additional local model check can raise the urgency while the answer is being prepared. See [safety](safety.md) for the limitations.
+- [Comparison](../server/haven/brain/comparison.py) handles narrowly matched history questions with no model. It uses up to eight readings per named test for one to three tests, or only the exact records selected in Health. It compares two trajectories on their last two shared dates. A dated answer stores a snapshot on each citation so the chart does not change when new records arrive.
+- Other questions use [the answer service](../server/haven/brain/service.py). It resolves the person and attachments, assembles relevant records, and sends a context event followed by the facts. For a selected lab explanation, the context stays on those readings. It excludes current treatments, unrelated history and general record lookup tools.
+- The selected MedGemma 2 model runs locally. The [stream filter](../server/haven/brain/stream.py) checks generated sentences and citation aliases. [Reading checks](../server/haven/brain/checks.py) test recognizable claims about dates, numbers, units, differences and trends. Additional checks cover the summary card and automated review. These checks can miss plausible mistakes.
+- A turn stores the profiles used, source links and actual model IDs when available. The UI can open the underlying record or a local reference. Current profile access is required when reading the conversation. Older conversations with uncertain scope wait for all profiles to be unlocked.
+
+## Privacy boundaries
+
+The [app](../server/haven/app.py) and the local model runtime use separate credentials. The API listens only on loopback. The built interface uses relative assets and scopes all HTTP requests to a per-launch browser directory. The server removes the directory before checking consent, sample restrictions and API routes. A second instance on another port can use the same browser without replacing the first instance’s cookie. The shell has its own launch secret for selected privileged operations. The optional phone connection carries only the requested transfer. See [key storage, profile limits and the transfer protocol](security.md).
+
+Automatic locking uses a shared [server session](../server/haven/db/profile_session.py). A generation change invalidates pending unlocks. The interface uses session status and a signal without patient data to clear stale views across windows. The sample tour creates its own [temporary encrypted vault](../server/haven/sample.py) and never opens the user's database.
 
 ## Working on it
 
+Use fictional data only. From the repository root on an Apple silicon Mac with uv, Node and pnpm installed, run the commands you need.
+
 ```sh
-HAVEN_SRC="$PWD" bash install.sh             # install from this copy
-cd server && uv run --all-extras pytest -q   # server tests (no model needed)
-cd web && pnpm install && pnpm exec vitest run && pnpm dev
+make setup
+make demo                   # open the printed localhost link, stop with Control-C
+make demo-installed         # same temporary family with compatible local models
+make dev                    # persistent .dev-vault and the Vite interface
+make web                    # rebuild the tracked bundle after web changes
+make test                   # server tests, including native readers
+(cd web && pnpm typecheck && pnpm test)
+make test-review            # production bundle, real API and local browser
+PW_WEBKIT=1 make test-review
+macos/tests/run-tests.sh
+make test-companion
+make test-sample
 ```
 
-Tests use made-up records only. Please keep it that way: never commit, attach or paste a
-real medical record.
+The browser checks require a matching Playwright browser. The native checks require a suitable Swift toolchain. See [the iPhone project](../companion/README.md#verification) for simulator and physical device checks. Use `VITE_MOCK=1 pnpm dev` inside `web/` for interface fixtures alone. The development server uses a known test token and a local key file. Never point it at real health data.
 
-Where each kind of file comes from and how it is read: [importing.md](importing.md) and
-[sources.md](sources.md). What the encryption does and does not protect:
-[security.md](security.md). Third-party code and licences:
-[dependencies.md](dependencies.md).
+After changing the test library, regenerate the iPhone copy with `cd server && uv run --all-extras python ../companion/glossary.py`. Commit the generated resource with the code. The browser bundle is also tracked so users can install without Node.
+
+Read [import support](importing.md), [medical references](sources.md), [models and limitations](brain-eval.md), [specialists](specialists.md), [dependencies](dependencies.md) and [known issues](known-issues.md) before extending a reader or model.

@@ -1,8 +1,8 @@
 # Getting your records into Haven
 
-Your health records live in many places: your iPhone, your hospital's patient portal, the lab that ran your blood test, a CD from the imaging center, a folder of paper. This page shows you how to get a copy out of each place so you can add it to Haven.
+You can [enter results by hand](#type-or-paste-results), [bring in a spreadsheet](#lab-spreadsheets), [check a folder](#incoming-reports), [transfer from iPhone](#apple-health-iphone) or download records from your portal. You never need to give Haven your portal password.
 
-When you have the file, open Haven, go to **Add a record**, and either drag the file onto the screen or choose it from your Mac. Haven keeps everything on your Mac.
+Open **Add a record**, choose the person and drop the file or select it on your Mac. Import one person's records at a time. When a file names more than one patient, separate it at the source. A file can still contain a second person's information that Haven fails to detect. Check the name, birth date and test date on every page.
 
 Portals change their menus often, and every hospital sets up its portal a little differently. We checked these steps against each company's own help pages in December 2026. Where we could not confirm a step, we say so. If your screen looks different, look for words like **Download**, **Share**, **Records** or **Health summary**.
 
@@ -10,7 +10,10 @@ Portals change their menus often, and every hospital sets up its portal a little
 
 | Source | What you get | File type |
 |---|---|---|
-| Apple Health (iPhone) | Everything in the Health app, plus any connected health records | `export.zip` |
+| Lab table | One row per result with a header | CSV, TSV, or paste directly |
+| Lab information system | One final report for one person | [HL7 v2 ORU^R01](#hl7-v2-lab-reports) |
+| Apple Health (iPhone) | A full Apple export or a hand-picked group of readings | `export.zip` or [the companion](../companion/README.md) |
+| Paper report | Up to four pages in a transfer | iPhone companion scanner |
 | Epic MyChart (most hospitals) | A health summary or visit records | A `.zip` with XML records and a PDF inside |
 | athenahealth patient portal | Your health record (a "continuity of care document") | A `.zip` |
 | Oracle Health patient portal (formerly Cerner HealtheLife) | Your whole record or one visit | PDF and XML |
@@ -32,13 +35,69 @@ Haven also takes FHIR files (JSON or NDJSON), C-CDA or CCD files (XML), zips or 
 - **Use a computer if you can.** Many portals only offer full downloads on their website, not in their phone app. Sign in on your Mac in Safari or another browser.
 - **Some downloads are not instant.** Some portals make you request the file, then tell you when it is ready. That can take minutes, hours, or a few days.
 - **Some downloads expire.** If the portal says the file is ready, download it soon. Some portals remove it after a few weeks.
-- **Encryption is fine either way.** MyChart and kp.org may offer to encrypt or password-protect the download. If you choose a password, write it down: Haven asks for it when you add the file, uses it once to open the file, and does not keep it. Leaving encryption off is simpler, because the file goes straight to your own Mac.
+- **Keep the original private.** If MyChart or kp.org offers a password-protected download, store the password separately from the file. Haven may need the password again to open a page. The original in Downloads remains outside the Haven vault.
 - **Add the zip as it is.** You do not need to unzip anything. If your Mac already unzipped the download for you (Safari does this unless you untick **Open "safe" files after downloading** in Safari > Settings > General), you will see a folder instead of a `.zip`. That works too: add the whole folder.
 - **Add each person's records to their own profile.** If you look after someone else's portal account (a child or a parent), make sure you have switched to their name in the portal before you download.
 
+## Type or paste results
+
+Choose **Type or paste lab results** in Add a record. Pick the correct person. In **Type**, enter the test, result, unit and range just as they appear. In **Paste**, include the column names and paste up to 100 rows. Omit personal identifiers, unrelated columns and notes. If the table includes dates or laboratory names, leave the matching field above the table empty.
+
+Choose **Review results**. Check each row and select the ones to save. The server validates the submitted table again before saving the selection together. Pasting does not create a document or index the clipboard text. Other apps and the system clipboard may still have a copy. Use a file import instead if you need to keep the original.
+
+## Lab spreadsheets
+
+Use a UTF-8 CSV or TSV with the first row as a header. Commas, tabs and semicolons are supported. Export a worksheet as values, without formulas, merged cells or decorative rows. A file can contain up to 1,000 results and 4 MiB.
+
+[Download a fictional example](example-labs.csv). Replace its values with the ones printed on your report before adding it to your profile. These example ranges are not a general reference.
+
+```csv
+Test,Result,Unit,Date,Reference range,Flag,LOINC,Provider
+Ferritin,24,ng/mL,2026-01-17,15-150,N,2276-4,Example Lab
+Ferritin,38,ng/mL,2026-08-06,15-150,N,2276-4,Example Lab
+```
+
+| Field | What to use |
+| --- | --- |
+| Test and Result | Both are required. Use one row per reading. Keep words or limits such as `<5` intact. |
+| Date | Prefer `YYYY-MM-DD`. Ambiguous dates such as `04/05/2026` need clarification. A blank date stays unknown. |
+| Unit | Keep the printed unit. A missing unit can prevent comparison. |
+| Reference range | Use the interval printed next to this result. Separate `Low` and `High` columns are also supported. |
+| Flag, LOINC, Provider, Result status | Include these only when supplied by the report. Use a final report. Verify any corrected, amended or uncertain version before keeping it. |
+
+Choose the correct profile and check the original row for each value. If a row is malformed, fix it and retry the file. Open **Health → History** to see readings by test and date. [The parser](../server/haven/importers/labcsv.py) lists the accepted column names and validation rules.
+
+## Export selected results
+
+In **Health**, select readings from **Results** or **History** and choose **Prepare a report**. Check the dates and the preview. Include up to eight readings. Where available, the **Earlier readings** box controls the comparison points. Profile and laboratory names are off by default.
+
+| Destination | What it includes |
+| --- | --- |
+| Print, PDF or [iPhone visit copy](../companion/README.md#a-visit-copy-from-mac) | Selected readings and up to eight optional questions. |
+| CSV | Tests, dates, values, units, reference intervals, Haven flags and available LOINC codes. Revision status and names can add columns. Treat spreadsheet contents as untrusted. |
+| FHIR R4 | A collection Bundle with a Patient and one Observation per result. Each export uses new identifiers. Numeric limits can retain a comparator. Ranges are text. Haven omits its own flags and uses status `unknown`. A note identifies a known amended or corrected source. |
+
+Questions are omitted from CSV and FHIR. These formats are personal copies. A receiving app may not accept them, recognize duplicates or associate them with the right chart. The [export code](../server/haven/db/lab_report.py) and [format references](sources.md#data-exchanged-with-other-apps) describe the fields. Reports omit the original documents and birth date, but printed values, test names, text and dates can still identify a person. Check the destination. The PDF, CSV and FHIR files are unencrypted.
+
+## HL7 v2 lab reports
+
+Use a saved, single-patient `ORU^R01` message with standard separators, ASCII or UTF-8 text and final observations. Recognized extensions include `.hl7`, `.hl7v2`, `.er7` and `.oru`. This is a [file reader](../server/haven/importers/hl7.py). It does not open a hospital feed or send acknowledgments.
+
+Haven reads a subset of numeric, structured numeric, string and coded observations. It prefers the observation date in OBX-14, then OBR-7. It does not substitute the message transmission date. Batches, multiple patients, repeated observation values, cancellations, preliminary reports and corrections that need revision tracking are unsupported. Ask for a final single-patient export. Compare every result before saving. The encrypted original can include identifying fields and NTE notes that are excluded from the list of results and from Ask.
+
+The field mapping follows the HL7 v2.5.1 descriptions of [message structure](https://www.hl7.eu/HL7v2x/v251/std251/ch02.html), [data types](https://www.hl7.eu/HL7v2x/v251/std251/ch02a.html), [patient identification](https://www.hl7.eu/HL7v2x/v251/std251/ch03.html) and [observations](https://www.hl7.eu/HL7v2x/v251/std251/ch07.html).
+
+## Incoming reports
+
+In the native Mac app, choose **Check a folder** and select a small local folder for this person. While the sheet is open, Haven checks it every five seconds. Select up to 20 files and confirm before they enter the ordinary import queue. Closing the sheet stops the checks. Haven leaves the original files in place. The folder itself can be visible to other apps or sync services.
+
+Keep the folder to 500 entries or fewer and files to 32 MiB each. PDFs, photos, spreadsheets, HL7, JSON, XML, text and ZIP files are supported. Subfolders, hidden files, links and online-only items are skipped. If a file changes while you select it, let the download finish and select it again. For a larger export, use the ordinary file picker.
+
 ## Apple Health (iPhone)
 
-What you get: a file called `export.zip`.
+**Select just what to share.** With [Haven for iPhone](../companion/README.md), choose Apple Health categories and dates, review the readings and pair with **Receive from iPhone** in the native Mac app. Repeat to refresh. There is no background subscription or account. This route needs a signed build of the companion and suitable Apple entitlements.
+
+**Use the built-in export.** The following steps work without the companion. The result is a file called `export.zip`.
 
 1. On your iPhone, open the **Health** app.
 2. Tap **Summary** at the bottom.
@@ -81,7 +140,7 @@ Each health system sets up its own MyChart, so the menu names below vary. Your h
 2. Open the menu and look for **Sharing Hub**. In some MyChart sites it is under **Document Center** instead (sometimes inside the **Health** menu).
 3. Choose the option to download your record. Some sites call it **Visit Records**.
 4. Choose what to include: one visit, a date range, or all visits. Choose all visits if you want everything.
-5. If MyChart asks whether to encrypt or password-protect the download, you can leave this off. If you turn it on, keep the password: Haven asks for it when you add the zip.
+5. If MyChart encrypts the download, keep the password for when Haven asks for it.
 6. Some MyChart sites prepare the file in the background. If you see **Requested Records** or a message that your download is being prepared, wait, then refresh the page until a **Download** button appears.
 7. Click **Download** and save the `.zip` file.
 8. Add the `.zip` to Haven as it is.
@@ -205,7 +264,7 @@ Kaiser Permanente runs on Epic, and much of kp.org now lives in a **MyChart** se
 1. Sign in at kp.org on a computer.
 2. Go to **Records** and look under **Other records** for **Health summary**. You may also find download options in the **Sharing Hub**.
 3. Select the **Download My Data** Blue Button (sometimes labeled **Download my health summary**).
-4. If you are asked about encryption, you can leave it off. If you turn it on, keep the password for when you add the file to Haven.
+4. Keep the password for an encrypted download. You may need it when adding the file to Haven.
 5. The file saves to your Downloads folder. Add the `.zip` to Haven as it is.
 
 **Things to know**
@@ -261,7 +320,7 @@ Sometimes the file cannot be built, for example when part of the record is amend
 
 ## What Haven keeps but cannot read
 
-Haven never loses a file you add, but some kinds it can only keep: a web page export ("Readable" HTML), Word or Excel files, Medicare's claims download, insurer explanation-of-benefits PDFs (kept as documents; Haven does not read claims), and Android Health Connect's export. These show as "Kept, but not read". The research behind these instructions, with links, is in [docs/sources.md](sources.md) under "What portals and devices hand you".
+A readable HTML export, older Word files, Excel spreadsheets, Medicare claims and Android Health Connect’s database can remain unread. Haven has no claims reader for insurer explanation-of-benefits PDFs. Save a lab spreadsheet as CSV or a letter as `.docx` and check the import status. Some unsupported files are skipped. Keep your originals. See the [format research](sources.md).
 
 ## Imaging CDs and scans
 
@@ -284,6 +343,8 @@ Download links from imaging centers often expire after a few days, so save the f
 
 ## Paper
 
+The optional [iPhone scanner](../companion/README.md#paper-to-mac) can send a short paper report directly to the native Mac app. Keep the paper until you have verified all pages. For a PDF with a **Previous** column, check its own date and unit independently. A printed range for today's test may not be the previous test's range. Open the original page from the result to verify the text. An encrypted PDF may ask for its password again when you open the source.
+
 For letters, printed results, vaccine cards and anything else on paper.
 
 **Taking a photo**
@@ -295,7 +356,7 @@ For letters, printed results, vaccine cards and anything else on paper.
 5. Take one photo per page.
 6. Send the photos to your Mac (AirDrop works well) and add them to Haven. JPG, PNG and HEIC (the iPhone's usual format) all work. A page photographed sideways or upside down is turned the right way before it is read.
 
-Everything read from a photo or scan waits for you to check it before it joins the records. A value with a handwritten correction is pointed out so you can check which is right. A medicine the page says to stop is kept as stopped, and a diagnosis the page only calls possible is left out.
+Check proposed readings from a photo or scan against the original. Pay special attention to handwritten corrections, temporary medicine changes and diagnoses described as possibilities. Haven can miss these distinctions. A report with embedded text or structured data can follow a different import path.
 
 **Scanning to PDF**
 

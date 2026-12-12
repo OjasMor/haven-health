@@ -1,192 +1,97 @@
-# How Haven keeps your family's records private
+# How Haven handles your family's records
 
-Haven keeps everything on your Mac. This page explains what is protected, how, and where
-the protection stops. It describes Haven version 0.1. Design decisions D44 to D54 in
-`docs/architecture.md` have the technical detail.
+Haven keeps one encrypted family vault on your Mac. Reading a report, comparing results, searching and asking a downloaded model all work offline. Haven has no accounts, analytics service or hosted inference endpoint. You control imports, [iPhone transfers](#iphone-transfers), backups, printing and exports.
+
+Before adding real records, use a private macOS account, enable FileVault and check the vault and key storage shown in **Settings → Privacy**. Keep an encrypted backup and its passphrase in separate places. Consider who has access to this Mac, your phone, the original files and any copies.
 
 ## Where your records live
 
-Everything is in one folder: `~/Library/Application Support/Haven/`.
+The normal home is `~/Library/Application Support/Haven/`. The vault directory is private to the macOS user. It sits outside iCloud Drive and is marked to discourage Spotlight indexing. Other backup tools, administrators and programs with access to this account may still read files here.
 
-| In the folder | What it is | Encrypted by Haven |
-|---|---|---|
-| `haven.db` | Every record, family member, conversation, visit and setting | Yes |
-| `files/` | The original documents and photos you added | Yes |
-| `previews/` | The pictures Haven makes so you can view documents | Yes |
-| `run/` | Short-lived working files while Haven is open (see below) | No |
-| `models/` | The downloaded AI models (no family data) | No |
-| `logs/` | Diagnostic messages from the app | No |
-| `app/`, `venv/`, `bin/`, `runtime/`, `tools/`, `cache/` | Haven itself | No (no family data) |
+| Location | Contents | Protection by Haven |
+| --- | --- | --- |
+| `haven.db` | Profiles, records, settings, chats, reading snapshots, visits and import metadata | SQLCipher |
+| `files/`, `previews/` | Original files, photos and derived previews | Authenticated file encryption |
+| `run/` | Temporary work, including plain copies needed by some readers | User permissions, cleanup |
+| `logs/` | Diagnostics | User permissions |
+| `models/` | Local model files | User permissions |
+| `app/`, `venv/`, `bin/`, `runtime/`, `tools/`, `cache/` | Application, dependencies and support files | User permissions |
 
-The folder can only be opened by your macOS user (permissions `0700`; files inside are
-`0600`). It is marked so Spotlight does not index it. It is outside iCloud Drive, so it is
-not uploaded anywhere.
+Treat logs, screenshots and crash reports as sensitive. Inspect and redact them before sharing. [FileVault](https://support.apple.com/guide/security/volume-encryption-with-filevault-sec4c6dc1b6e/1/web/1) helps protect the whole disk when it is locked.
 
 ## What is encrypted, and how
 
-- **The database** uses SQLCipher 4: AES-256 encryption of every page, with a check that
-  detects tampering. Without the key, `haven.db` looks like random bytes.
-- **Documents and previews** are each encrypted with AES-256-GCM in 64 KB pieces, using a
-  key derived from the vault key (HKDF-SHA256). The pieces are numbered and the last one is
-  marked, so a file that was cut short or changed fails to open instead of showing wrong
-  content. Stored file names are a keyed hash, so the folder does not reveal which documents
-  you have.
-- **The key** is 256 random bits, made on this Mac the first time Haven starts. It is
-  never derived from a password and never leaves the Mac, except inside your Keychain.
+The [vault](../server/haven/db/vault.py) requires a working key store, SQLCipher and the file encryption library. If any is unavailable the normal app stops before opening the vault. For an older plain database, Haven obtains and checks the key first, migrates the database and finishes encrypting stored files before normal use. Historical copies of plaintext may still exist in backups or storage snapshots.
 
-Settings shows whether the vault is encrypted and whether FileVault is on. We recommend
-turning FileVault on as well (System Settings → Privacy & Security → FileVault). It
-protects the whole disk, including the parts Haven does not encrypt.
-
-If the Keychain cannot be used the first time Haven starts, the vault starts unencrypted.
-Settings says so. Haven encrypts it automatically the next time it starts with the
-Keychain available.
+- SQLCipher uses a random 256-bit vault key. It encrypts database pages and checks their integrity. See the [SQLCipher design](https://www.zetetic.net/sqlcipher/design/).
+- [File encryption](../server/haven/db/crypto.py) derives separate keys using HKDF-SHA256. Original files and previews are sealed with AES-256-GCM in 64 KiB chunks. Numbered chunks and a final marker allow detection of reordering, modification and truncation. Stored names use a keyed digest. Counts, approximate sizes and modification times can remain visible.
+- Encryption cannot tell whether a report was accurate when imported, prevent someone from deleting files or reliably detect replacement of the entire vault with an older valid copy.
 
 ## Where the key lives
 
-The key is stored in your **login Keychain** as a password item named "Haven vault key".
-Haven stores and reads it with Apple's `security` tool. The key is passed to that tool
-privately, so it never appears in the list of running programs.
+The normal installation stores **Haven vault key** in the macOS login Keychain. The [key store](../server/haven/db/keys.py) uses Apple's `security` tool. The key is supplied privately on standard input when stored. The Keychain account name depends on the resolved vault path.
 
-What this means:
+If access is refused, unlock the login Keychain and allow access if you trust this installation. If the key is missing, preserve the original folder and look for a Keychain or encrypted Haven backup. A new random key cannot open the existing database. Haven has no recovery server.
 
-- Anyone who can use your macOS account while you are logged in can ask the Keychain for
-  the key. macOS may ask them to approve that.
-- Your login Keychain is protected by your Mac password. Someone who has your Mac password
-  can unlock it.
-- If the Keychain item is deleted, the vault cannot be opened again. Keep a backup (below).
-  Haven will say plainly that the key is missing and offer to restore or start again.
-
-Developer copies of Haven that use a different folder keep the key in a `vault.key` file
-next to the database instead. That is fine for testing. It is not a secret from anyone who
-has the whole folder.
+**Developer installations have different protections.** A custom home or `HAVEN_KEYSTORE=file` can place `vault.key` next to the database. Someone with a copy of that folder may have everything needed to read it. Use disposable data for development. The normal home ignores `HAVEN_ENCRYPT=0`. A separate test home can explicitly opt into plaintext development storage. The temporary sample family uses a fresh in-memory key and a separate directory, which is removed on normal exit. A crash can leave temporary files behind. Keep real information out of the sample.
 
 ## While Haven is open
 
-Some work needs a plain copy for a moment:
+The record service and model processes bind to loopback. [Each app launch](../server/haven/app.py) has a secret. A browser exchanges its launch link for a separate HttpOnly, SameSite=Strict cookie. The server redirects to a random directory for that launch and checks the browser's origin and request context headers when present. The cookie works only with that directory and cannot be used as the API header secret. API responses and the launch redirect specify `Cache-Control: no-store`. Treat the original link as a password and keep it out of screenshots, clipboard history and logs.
 
-- When part of Haven (for example, reading a photo for an answer) needs a document as a
-  file, Haven decrypts a copy into `run/plain/`. The copy is readable only by your user.
-  It is deleted when Haven quits, and again the next time Haven starts in case Haven was
-  forced to stop.
-- While a backup is being made or restored, a working copy sits in `run/` and is deleted
-  as soon as the backup is sent or restored.
-- Documents you open in Haven are decrypted in memory and sent straight to the window.
+[Cookies can cross ports on the same host](https://datatracker.ietf.org/doc/html/rfc6265#section-8.5). Scoping the cookie to a fresh directory keeps it off ordinary requests to other local apps and lets separate launches coexist. [Path scoping has limits](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#pathpath-value). It cannot protect against software with access to your browser session or local account. The native shell uses an in-memory web data store per window and a separate capability for privileged operations. Internal model traffic ignores proxy environment settings. [Native requests](../macos/Sources/Core/NonceClient.swift) carrying credentials or report data stay on loopback and refuse redirects.
 
-Haven's own server only listens on this Mac (`127.0.0.1`), on a different port each time.
-Every request needs a secret token made when Haven starts, so other devices on your
-network and web pages in your browser cannot read your records. The AI models run the same
-way, on this Mac only, each with its own secret. Haven sends no analytics. The only network
-use is downloading models when you ask, and checking for updates when you ask.
+Opening records can place plaintext in memory. Some importers and viewers need temporary files, including under `run/plain/`. Haven removes working copies on cleanup and checks for leftovers on startup. A crash or forced quit may interrupt cleanup. Text pasted into Haven may remain in the system clipboard. Draft photo and report attachments stay in the window until you send. Once sent, they can be saved with the conversation or imported records.
+
+The installer downloads software and public reference data. Model downloads, updates and external links can contact the relevant host. The host can see connection metadata such as your IP address and the resource requested. Reference links open only on request. No cloud service needs your reports or questions. The optional native phone link uses a separate, short-lived local network listener.
 
 ## Profile passcodes
 
-You can give any family member's profile a passcode. It is a **soft lock** for keeping
-casual eyes out, for example so a teenager's records are not on show to the whole
-household.
+A passcode hides a profile from casual browsing. All profiles share one database, one encryption key and one unlock session across windows.
 
-What it does:
+- A locked profile still shows its name, color and basic picker metadata. Its photo, personal details, results, documents and visits stay hidden. Family answers omit locked profiles. A conversation using several profiles stays hidden until all of them are available. For older conversations without reliable scope information, all profiles must be unlocked.
+- Set **Settings → Profile passcodes → Automatic lock**. The default is five minutes. The interface offers one, five, fifteen and thirty minutes. Activity in an open window can keep the shared session active. Background reads and an answer still generating do not renew it. The [server checks time](../server/haven/db/profile_session.py) when accessing a profile.
+- Save changes before stepping away. Relocking can close unsaved forms and drafts. Use **Lock profiles now** or **⌘L** in the native app. The Mac app also requests a lock on sleep and when leaving the active user session. Quit Haven before handing the Mac to someone else.
+- A recognized emergency can still show immediate instructions with a profile locked. No automated screen catches every emergency.
+- A salted scrypt hash is stored for each passcode. Five consecutive failures trigger a 30-second wait. The native app can authorize removal with Touch ID or the Mac password.
+- Before backing up, replacing or erasing the vault, unlock all protected profiles, including archived ones. This also prevents an unlocked person from silently exporting a protected profile through a whole-vault backup.
 
-- While a profile is locked, Haven will not show that person's records, documents,
-  results, conversations or visits, and leaves them out of answers about the whole family.
-  Their name and picture still appear in the family list. Documents being added for them
-  are not listed while their profile is locked.
-- An emergency warning is never held back by a lock. If you describe an emergency about a
-  locked person, Haven still shows what to do and who to call, without opening their
-  records.
-- Unlocking lasts until Haven quits.
-- After five wrong tries in a row, Haven makes you wait 30 seconds (the screen counts down).
-- The passcode itself is never stored, only a slow one-way hash of it (scrypt).
-- If a passcode is forgotten, it can be removed after confirming it is you with Touch ID
-  or your Mac password.
+Someone with access to the macOS account, Keychain or running process can bypass these controls. Use separate macOS accounts for independent access. Information you enter into another profile's notes, a visit or a chat may remain in that other profile. A lock cannot retract records already seen or copied.
 
-What it does **not** do:
+## iPhone transfers
 
-- It is **not separate encryption**. The locked person's records are encrypted with the
-  same vault key as everyone else's.
-- Anyone who can use your macOS account can remove a passcode with Touch ID or the Mac
-  password.
-- Someone with technical skill and access to your account could read the vault directly
-  with the key from the Keychain. If a family member must be kept out completely, give
-  them their own macOS user account.
+The [iPhone app](../companion/README.md) is a separate source project. Pair once per transfer on a trusted local network. Keep the QR code private, compare all six digits on both devices, and cancel if they differ. Check the selected person before saving. Neither the QR code nor the digits verify a medical identity.
+
+| Direction | Included data | Before saving |
+| --- | --- | --- |
+| iPhone → Mac, Apple Health | Chosen readings and clinical lab fields, up to 5,000 readings and 2 MiB | Review on both devices. Check the destination profile. Titles and free text can identify someone even though the app omits structured patient identifiers and the original clinical file. |
+| iPhone → Mac, paper | One to four redrawn JPEG pages, up to 12 MiB total | Check every page. All visible text, names and barcodes travel with it. Mac approval creates a PDF for review. Check extracted results before accepting them. |
+| Mac → iPhone, visit | Up to eight readings, plus optional questions, name and provider details | Review the preview and matching digits. Approve on the Mac. The copy is a snapshot and does not update after corrections. |
+
+The [local link](../companion/Shared/LocalTransfer.swift) advertises a temporary Bonjour service while pairing. It accepts local connections for a specific purpose. The vault API never listens for phone connections. There is no relay or permanent pairing. Other devices on the network may see discovery traffic, addresses, timing and approximate transfer size. They can interfere with delivery.
+
+Each [invitation](../companion/Shared/Pairing.swift) contains a fresh recipient public key, a random 256-bit secret, a purpose and a three-minute expiry. Apple [CryptoKit HPKE](https://developer.apple.com/documentation/cryptokit/hpke) in preshared-key mode uses Curve25519, HKDF-SHA256 and ChaCha20-Poly1305. The purpose and invitation context are authenticated. The six digits are a comparison aid. The QR carries the secret, so someone who obtains it may be able to join or impersonate a sender. Never share a photograph of it.
+
+For a visit the phone first sends a sealed return invitation. The Mac displays the phone's comparison digits and checks the selected report again before encrypting it for that phone. Acknowledgments are authenticated. If the connection fails after sending, check the receiving device before retrying. There is no automatic deletion on the other device.
+
+The iPhone requests read-only access to chosen Apple Health categories. Review and scan sessions clear when backgrounded. A visit can be viewed once or explicitly saved for seven days. [Saved copies](../companion/Haven/VisitStorage.swift) use AES-GCM, complete file protection and a [passcode-bound, device-only Keychain key](https://developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly) requiring user presence. The encrypted file is excluded from backups. Expiry is checked on the device and cleanup runs when the app checks the copy. This does not guarantee physical erasure at an exact clock time. Choose **Remove copy** to remove it sooner. Anyone able to authenticate on this phone may be able to read it. Haven does not control Apple Health's own sync or backup settings.
 
 ## Backups
 
-A backup, made from Settings, is one file, for example `Haven-backup-2026-12-07.havenbackup`.
+Create a `.havenbackup` in Settings. It contains all profiles, records, passcode hashes, documents, previews, conversations, visits and settings. Model files and the original vault key are excluded. [Backups](../server/haven/db/backup.py) use a separate key derived with scrypt from a passphrase you choose, and AES-256-GCM. Choose a long unique passphrase. The minimum is eight characters. Keep it separate from the file. Losing it can make the backup unrecoverable.
 
-- **It contains everything:** every record, document and preview, family members,
-  conversations, visits, settings, your agreement to the terms, and the passcode hashes.
-  It does **not** contain the AI models or the vault key.
-- **It is protected by a passphrase you choose** (at least 8 characters). The passphrase
-  is turned into a key with scrypt, and the backup is encrypted with AES-256-GCM. Haven
-  does not store the passphrase anywhere.
-- **It does not depend on this Mac.** Any Mac with Haven and the passphrase can restore it.
-  This is what makes it a real backup if your Mac is lost.
-- **If you forget the passphrase, nobody can open the backup**, including us.
-- Without the passphrase, the file shows only that it is a Haven backup, the date in its
-  name, and roughly how much is in it (from its size).
+Restoring a backup **replaces the current vault contents**. Back up the current vault first. Use the same or a newer compatible Haven version. Restore does not undo exports or copies on a phone.
 
-Restoring a backup replaces everything currently in Haven with the backup's contents.
-
-**Health record exports are not encrypted.** Exporting one person's records for another
-doctor or app (a FHIR file) writes them as plain JSON. Treat it like a printed copy of their records.
-The same goes for visit briefs you print or save as PDF.
+**Reports and exports can be read without Haven.** Printed pages, PDFs, CSV and FHIR JSON are not encrypted by Haven. Even without names, combinations of dates, values, test names and questions can identify someone. Check the preview, destination, print queue and sharing permissions.
 
 ## Delete everything
 
-"Delete everything" in Settings removes:
-
-- the database, the original documents and the previews
-- Haven's working files (`run/plain`, `run/transfer`, `run/imports`)
-- the vault key from the Keychain (a new key is made for the fresh, empty Haven that is left)
-- the downloaded AI models, if you choose that option
-
-It leaves Haven itself installed. Because the old key is destroyed, anything left behind
-on the disk from an encrypted vault cannot be read.
-
-It does **not** remove copies Haven does not control:
-
-- the files you originally dragged in (your Downloads folder, AirDrop, the iPhone export)
-- backups and exports you made
-- Time Machine copies of the Haven folder. These hold the encrypted vault. Older Time
-  Machine copies of your login Keychain may still hold the old key, and are protected by
-  your Mac password at the time.
+**Delete everything** in Settings removes the active database, originals, previews, working files and vault key. You can also remove model downloads. Haven stays installed and creates a new empty vault. It cannot erase original files outside the vault, exported documents, backups, screenshots, the iPhone visit copy or Time Machine history. Older backups of your login Keychain might contain the old key.
 
 ## Threat model, in plain words
 
-**Haven protects your records against:**
-
-- Someone who gets a copy of the Haven folder without your Keychain. Examples: a stray
-  copy on a USB drive, a disk image, a folder synced by another app by mistake, or a lost
-  Time Machine drive whose Keychain they cannot unlock.
-- Other people and devices on your network, and websites open in your browser. Haven only
-  listens on this Mac and every request needs a secret made when Haven starts.
-- Other user accounts on the same Mac. The folder is readable only by your user, and the
-  database is encrypted on top of that.
-- Family members casually browsing a profile with a passcode.
-- Changes to stored records and documents. Tampering is detected when they are opened.
-- Haven itself sending your data anywhere. There is no account, no cloud and no analytics.
-
-**Haven does not protect against:**
-
-- **Malware, or anyone, running as your macOS user while you are logged in.** Such a
-  program can ask the Keychain for the key, read the short-lived copies in `run/plain/`
-  while Haven is open, read Haven's memory, or take screenshots. Keep macOS up to date and
-  only install software you trust.
-- **Someone who knows your Mac password**, or who uses your Mac while it is unlocked.
-- **A stolen Mac whose thief knows your Mac password.** Without FileVault, a thief also
-  gets the parts Haven does not encrypt (models, logs, and any working copies left in
-  `run/` if Haven was forced to stop). Turn on FileVault.
-- **An administrator of this Mac.** An admin account can read any user's files and, with
-  your password, your Keychain.
-- **Copies you make yourself:** FHIR exports, printed or saved visit briefs, screenshots,
-  and the original files you added.
-- **Anyone who learns your backup passphrase** and has the backup file.
-- **Mistakes in what the AI says.** Haven shows the records each answer was based on, so
-  you can check, but it can be wrong. See the disclaimer.
+Haven limits casual access and protects encrypted records if someone obtains the vault files without the key. It cannot defend against a compromised device, malicious software running under your account, an administrator with access to your secrets, a person who can unlock your devices or access to screenshots and exports. Local processing is a privacy choice. It does not guarantee accurate medical information. See [safety and limitations](safety.md).
 
 ## Reporting a problem
 
-If you find a way to read Haven records that this page says should not be possible,
-please report it privately before sharing it publicly: on the project's GitHub page, open
-Security → Report a vulnerability. That reaches the maintainers without making it public.
+Follow the [private security reporting instructions](../SECURITY.md). Always reproduce a problem with fictional records. Do not send real reports, pairing codes, launch links, logs containing private information or key files.

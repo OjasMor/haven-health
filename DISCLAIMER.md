@@ -5,7 +5,8 @@
 Haven is free software that helps a family keep their health records in one place and
 understand them better. It can explain a lab result in plain words, show how a number has
 changed over time, list what a symptom could mean, and help you prepare questions for a
-visit. It runs entirely on your Mac.
+visit. Records and model answers are processed on your Mac. The optional iPhone companion
+can review readings locally and exchange selected information with your Mac on request.
 
 What that means in practice:
 

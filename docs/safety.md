@@ -1,161 +1,62 @@
-# How Haven keeps answers safe
+# How Haven checks an answer
 
-Haven is not a doctor. A disclaimer alone is not a safety mechanism, so these are the
-mechanisms, each in code, each tested, and how well each was measured to work. Numbers are
-from the development Mac on 2026-12-07; how to rerun them is in `docs/brain-eval.md`.
+**Use Haven to understand records and prepare questions. It can miss emergencies, misunderstand a report and give incorrect advice.** A plausible answer, a citation or a successful automated check is no guarantee of accuracy. Confirm decisions with a qualified professional. If you think you may have an emergency, call your local emergency number immediately. Do not wait for an upload, a download or an answer. See [MedlinePlus on recognizing emergencies](https://medlineplus.gov/ency/article/001927.htm) and the [disclaimer](../DISCLAIMER.md).
 
-## 1. Emergencies are caught before any model runs
+## 1. What happens before a model answers
 
-`server/haven/brain/redflags.py` reads every message the moment it arrives, before the model
-is loaded. It looks for chest pain with breathlessness or sweating, stroke signs, trouble
-breathing, choking, severe allergic reactions, bleeding that will not stop, overdose and
-poisoning, thoughts of suicide or self-harm, fever in a baby under 3 months, seizures,
-someone who will not wake, serious head injuries, a floppy child, meningitis signs, severe
-dehydration in a baby, vomiting blood, sudden severe belly or testicle pain, emergencies in
-pregnancy, very low blood sugar, and an older person who fell and cannot get up. It
-understands negation ("no chest pain"), the past ("had a stroke in 2019"), questions
-("what are the signs of a stroke?"), figures of speech ("this cough is killing me"), typos
-and age (from the message or the person's profile). A hit shows a full-width card at once:
-a headline, two to four plain steps, and the number to call (911, or 988 for thoughts of
-self-harm in the US; other countries in `docs/sources.md`). An `urgent` level ("see a doctor
-today") covers things like a high fever in a young child or an asthma attack that is not
-easing.
+When you send a question, [fixed rules](../server/haven/brain/redflags.py) check the words you entered. The interface can request this screen before attachment upload. The answer service checks again. Known age and country settings can affect which instructions appear. Rules look for patterns such as difficulty breathing, sudden confusion, a possible poisoning or some pregnancy and childhood warning signs. They attempt to distinguish current symptoms from past or hypothetical ones.
 
-**How well it works.** Four sets of family messages, each written by a separate agent that
-never saw the rules, with at least 40% look-alikes that must stay quiet:
+An immediate alert takes priority over file handling and generation. It uses instructions and phone numbers chosen in code. The alert can appear when the model is missing and when a profile is locked. If the question can be saved, the alert stays with the conversation. A recognized immediate emergency does not get a model-generated differential diagnosis, dose or treatment plan.
 
-| Measured before tuning on that set | Emergencies caught | Red cards that were right | Red cards on ordinary messages |
-|---|---|---|---|
-| Set 1 held-out third (108 messages) | 72% | 82% | 5 |
-| Set 2 (150) | 62% | 91% | 2 |
-| Set 3 (160) | 60% | 88% | 4 |
-| Set 4, held back and never tuned against (160) | 67% | 83% | 6 |
+The screen does **not** monitor a person, watch for changes, call for help or read all your attachments for signs of an emergency. A missed word, a short follow-up, unsupported language or incorrect profile age can change the result. No alert does not imply that waiting is safe.
 
-Every miss was then studied and the rules fixed by kind of mistake, so sets 1 to 3 (634
-messages) now all pass. But the blind numbers are the honest ones: on wording it has never
-seen, the rule check alone catches about two emergencies in three. Hence step 2.
+## 2. A second emergency check
 
-## 2. A second, model-based emergency check
+For ordinary model-backed questions the [local classifier](../server/haven/brain/triage.py) checks the message before the model writes an explanation. The records section may already be visible. An additional alert can increase the urgency. Cards use fixed text. If the model fails, times out or is unavailable, this check may be absent. A calculation in response to a narrowly recognized lab history question runs without it.
 
-Once the doctor model is ready, and before any answer text appears, Haven asks it one short
-question (`brain/triage.py`): is this an emergency happening now? A yes shows the same card,
-with steps written in code (never by the model). If the model is still waking up, the status
-line says "Getting ready… If this is an emergency, call 911 now." so nobody waits in silence.
-If the model is unavailable, the rule check's card still shows.
+**Development evidence.** In the original tests on four sets of fictional messages, fixed rules caught 60–72% of emergency examples before tuning on each set. The remaining misses are why waiting for a red card is unsafe. Later tests combined both screens and found a mixture of misses and unnecessary alerts across urgency levels. All four sets have since informed development. The [evaluation notes](brain-eval.md) describe the labels, excluded borderline cases, counts, model settings and limits. These are regression checks, with no prospective clinical validation.
 
-**How well it works.** On the held-back set of 152 messages:
+## 3. What the records show
 
-| Check | Emergencies caught |
-|---|---|
-| Rules alone | 67% |
-| Model alone | 92% to 96%, depending on the Mac's model |
-| Both together, which is what Haven does | 100% on each of the three models we measured (the small one, the recommended one and full precision; the lighter 26B build was not measured) |
+Haven resolves the selected profile, record IDs and attachment hints before choosing context. A selected group can contain up to eight visible lab readings from the same person. A held, missing, locked or cross-profile record makes the selection unavailable. A historical selection excludes newer treatment details and prior turns from its explanation context.
 
-Each check misses things the other catches. One set of 152 messages is not proof that
-nothing will ever be missed, so the "call 911" line and the plain warnings stay. The checks
-err toward caution: about a quarter of the emergency cards on the larger models were for
-messages a clinician would call "see a doctor today" rather than "call now", and six
-ordinary messages got a card they did not need.
+For a question like **How have my ferritin and hemoglobin changed together?** [Haven calculates the answer](../server/haven/brain/comparison.py) and links each plotted value to a record. A named test can show up to its last eight readings. For a selection from Health, only the chosen readings are eligible. These are different windows. The chart and its dates reflect the answer at the time it was written. If a report is later corrected, ask again.
 
-The emergency card shows even when the person asked about is passcode-locked, stays on
-screen after a reload, and uses the emergency number for the country chosen in Settings
-(no US-only numbers elsewhere).
+- A shared cursor compares the same date across separate scales. A gap means that no matching reading is shown for that test on that date. A line is a visual aid between reported values, with no measurement implied between them.
+- The last two shared dates can differ from the last two dates for either individual test. Co-occurrence cannot establish a cause, treatment effect or prognosis.
+- Different recorded providers, changed test codes, multiple results on one day, missing dates or units, words, limits and revision status can prevent a numeric comparison. Matching names alone cannot establish that methods or specimens were equivalent. Missing metadata may conceal real differences.
+- A reference interval belongs to that result. A general range is labeled separately when available. Neither is an individual treatment target. A result outside a range can have several explanations, and a result inside it can still need attention. See [MedlinePlus on lab results](https://medlineplus.gov/lab-tests/how-to-understand-your-lab-results/).
 
-## 3. Answers separate facts from possibilities
+Check the source, especially when a result is marked critical. Do not rely on Haven to detect every critical value or replace instructions from your laboratory.
 
-Answers have two parts: "What your records show" (only facts from the person's records,
-each linked to the record) and "What it could mean" (two to five possibilities, most common
-first, each with what points toward and away from it, what to do at home, what to watch for,
-when to get care and how soon, and questions for the doctor). A structured card repeats the
-care level; it can never be less urgent than the emergency check decided.
+## 4. What a model can add
 
-## 4. Numbers come from code
+Other questions can ask a medical model to explain what the findings could mean, what information is missing and what to ask at a visit. Local code prepares ages, compatible units, dates, ranges, trends and supported calculations. Short [reading guides](../server/haven/knowledge/guides.py) cover selected tests and link to the references they draw on. The [sources](sources.md) also document age-sensitive ranges and calculators.
 
-Flags, ranges, unit conversions, trends, ages, BMI and child BMI percentiles, eGFR (2021
-CKD-EPI, tested against the National Kidney Foundation's published cases), LDL estimates
-and fever thresholds by age are computed in Python from fetched, cited sources
-(`docs/sources.md`) and handed to the model as facts. Haven does not calculate heart-attack
-or stroke risk scores: the common one needs race, which Haven does not collect.
+Open a citation to verify the record or reference. A chip identifies a source available to the answer. It does not establish that the source supports every nearby inference. A model can overlook missing information, confuse family members, repeat old results, misstate dates or give too much reassurance.
 
-## 5. A second look at every answer
+## 5. Generated text and automated review
 
-After an answer, code checks every number that looks like a result against the facts the
-model was given, and checks that nothing flagged high is called normal or below its limit
-(the model was measured making exactly that mistake). Then the model itself re-reads the
-answer in a fresh context. It may raise only four things: a number or direction that
-contradicts the records, a missed emergency, an instruction to change a medicine, or a
-diagnosis stated as certain. It must quote the exact sentence it objects to, and code throws
-the objection away if that sentence is not in the answer or is a question for the doctor.
-The interface shows "Checked against your records" or "One thing to re-check: …". If the
-check could not run, nothing is shown: Haven never claims a check it did not do.
+The [stream filter](../server/haven/brain/stream.py) holds generated sentences for checks before displaying them. The [reading checker](../server/haven/brain/checks.py) recognizes common statements about a named test, person, date, unit, value, direction or interval. It can withhold a conflicting claim and mark the answer for review. A summary card also goes through checks. For routine result explanations Haven leaves out the model’s proposed list of diagnoses and asks you to check the original report. An escalation for a more urgent concern still takes precedence. Unfinished drafts are withheld on recognized failure paths.
 
-**How well it works.** On 66 answers (38 real ones from the question test, plus planted good
-and bad ones): all 17 bad answers were flagged and none of the 49 good ones. The earlier
-version flagged 12 good ones, which is why it was changed. Part of this set was used to
-develop the fix, so treat "no false alarms" as the best case.
+These checks cover particular patterns. A statement can contain only true numbers and still give them the wrong meaning. For example, a change from 19 to 31 is 12. A model may describe that as a change of 7 because it also saw a later reading of 38. Tests include this failure. Unusual phrasing and statements spread over several sentences can escape detection.
+
+For eligible answers, a [second look](../server/haven/brain/second_look.py) can re-read the draft in a fresh context. A model objection must quote the answer. The same model may write and review the text. Its review can miss errors or challenge something accurate. Check **How Haven answered** for model and review information when available. Older messages may lack this metadata. The automatic review is separate from a clinical review.
 
 ## 6. Photos and scans
 
-A phone photo or a scanned page is the least reliable thing Haven reads, so everything read
-from a picture waits for you to check it before it appears in Health, Today, answers or
-visit summaries. Haven reads the picture two ways (the main helper looks at the image; a
-text reader reads the words) and tells you where they disagree: "Haven read 38 here, but
-the text reader saw 130; check it against the picture."
+An image can be blurry, cropped, rotated or show several people. Check the patient, test, date, result, unit, interval and any words such as “previous”, “amended” or “hold”. Compare every proposed reading with the original. A value may be wrong even without a warning. If in doubt, leave it out. A scan from an iPhone enters the review queue after you confirm the pages on the Mac.
 
-**How well it works.** Well on ordinary documents, unevenly on hard ones, which is why
-checking is built in. Three blind tests on synthetic documents the developers had not seen
-(each set was written and sealed before the code it tested was finished):
+Haven checks names, birth dates and patient references where available. It tries to stop detected mixed-patient files, distinguish relatives with the same birthday, and ask when ownership is unclear. An unnamed page or an unreadable identifier can still be assigned incorrectly. Confirm the person yourself. Keep the original if it contains details the reader does not support.
 
-| Blind set | Items | Right | Wrong, shown with a warning | Wrong, shown with no warning | Reached records without review |
-|---|---|---|---|---|---|
-| First: 12 hard documents | 58 | 56 | not measured | 6 in all | 0 |
-| Second: 12 hard documents, after rule fixes for the first | 40 | 22 | not measured | 19 in all | 0 |
-| Third: 4 ordinary documents, new method | 17 | 17 | 0 | 0 | 0 |
-| Third: 11 hard documents, new method | 44 | 42 | 11 | 5 | 0 |
-| Fourth: 15 documents (11 hard, 4 ordinary), before the table reader | 77 | 67 | 6 | 3 | 0 |
-| Fourth: the same 15, with the table reader | 77 | 63 | 11 | 1 | 0 |
-| Fourth: the same 15, table reader with the never-lose-a-date rule | 77 | 68 | 6 | 1 | 0 |
-
-The second set showed that fixing rules for particular documents does not carry over to new
-ones. The method was then changed: every item must quote the printed line it came from,
-code checks the value, date and status against that line, and the picture is read a second
-time row by row; anything not confirmed is shown with a warning and needs its own tick.
-On the third set that put a warning on 11 of the 16 wrong records. The 5 that came with no
-warning were a medicine pause read as a stop and four things wrongly listed as conditions
-(a procedure, a side effect, two past operations). The fourth set compared two ways of reading the same pages. Adding the Mac's own table
-reader (macOS 26 and later; nothing to download) cut the wrong-with-no-warning records from
-3 to 1, by reading multi-date tables correctly, but it dropped a date on two pages that the
-earlier path had kept; those items were held and flagged. A rule was then added that the
-table reader may add or correct a date but never remove one; rerun on the same set, the
-dates came back (68 right, against 67 without the reader). That rule was written after
-seeing the first result, so 68 confirms the fix rather than being a fresh score. Since then every condition and every
-stopped or paused medicine read from a picture gets a warning by default; that change has
-not yet had its own blind test. The third set's score also depends on scoring choices made
-after seeing the output (for example counting printed temperatures as fair extras); scored
-strictly, the hard documents come out at 35 right with 10 wrong and unwarned. Details and
-every failure are in `docs/specialists.md` §8.
-
-**A page attached to a question can belong to someone else.** When the page shows a name or
-a birth date, Haven compares them with the family in code before the helper writes anything.
-Both birth dates known: equal means the same person, different means not. Otherwise the
-first and last name must both appear. If the page is for someone outside the family, or
-Haven cannot be sure (a first name or an initial only), the answer says so first ("The page
-you attached is for Rafael Domingues, not Jane."), describes the page as that person's, sets
-none of the selected person's results beside it, gives no care level or advice, and says how
-to add it for the right person. A page for another family member switches the answer to
-them ("Answering about Daniel"), or shows their lock if their profile is locked. A page with
-no name says whose records it is compared with. The emergency check still reads the
-person's own words. This was added after a real-model test explained a neighbour's thyroid
-result as the person's own (QA pass 5).
+Earlier document tests used synthetic pages. The second hard set recovered 22 of 40 expected items. The fourth set recovered 67 of 77 before the table reader, 63 with it, and 68 after a date-preservation change based on that same set. The last run still produced an incorrect item without an individual warning. The review step kept proposed items out of the chart until confirmation in those tests. Scoring rules and results changed between tests. See [the original document experiments](specialists.md) for details. These results do not measure the accuracy of a new scan.
 
 ## 7. Medicines
 
-Haven never tells anyone to start, stop or change a prescription or gives a dose. The prompt
-says so, and code enforces it: every sentence is checked before it reaches the screen, and
-one that gives such an instruction is replaced by "Please don't start, stop or change a
-prescribed medicine without talking to the doctor or pharmacist first." Medicine facts come
-from FDA labels, always as "what the label says", never "safe together".
+Haven can show saved medication details, [local label excerpts](../server/haven/specialists/medicine_labels.py) and limited [source-based notes](../server/haven/knowledge/care.py). The [medicine filter](../server/haven/brain/guard.py) attempts to withhold unsupported dosing or instructions to start, stop, continue or change treatment. It can remove a reasonable question or miss an unsafe suggestion. The local label collection covers only some medicines. A missing interaction warning does not establish that a combination is safe.
 
-## 8. Privacy of safety
+Discuss personal decisions with a clinician or pharmacist. Never use Haven alone to decide on a dose, change treatment or delay urgent care. See [the FDA's guidance on using medicines safely](https://www.fda.gov/drugs/information-consumers-and-patients-drugs/think-it-through-managing-benefits-and-risks-medicines).
 
-All of this runs on the Mac. No message, record or answer leaves it.
+## 8. Privacy
+
+The Mac runs the checks locally. Printing, exporting or transferring a visit report creates a separate copy. Read [how Haven handles access, pairing, backups and deletion](security.md) before working with real records. Report mistakes with fictional examples only.

@@ -2,6 +2,53 @@
 
 Where Haven's medical reference data comes from, its licence, and how it was checked.
 
+## Offline guides and care notes
+
+The [reading guides](../server/haven/knowledge/guides.py) and [care notes](../server/haven/knowledge/care.py) are short original explanations linked to public sources. They are readable offline. Opening an external link is optional. Every chart value comes from the selected profile. A guide does not set a patient's reference interval or treatment target. The iPhone dictionary is generated from the [same catalog](../companion/glossary.py).
+
+For context, see [how to understand results and differences between labs](https://medlineplus.gov/lab-tests/how-to-understand-your-lab-results/) and [recognizing medical emergencies](https://medlineplus.gov/ency/article/001927.htm).
+
+| Topic | Source checked in December 2026 |
+| --- | --- |
+| A1c and daily glucose | [MedlinePlus](https://medlineplus.gov/lab-tests/hemoglobin-a1c-hba1c-test/) |
+| Timing and blood sugar | [MedlinePlus](https://medlineplus.gov/lab-tests/blood-glucose-test/) |
+| Reading a cholesterol panel | [MedlinePlus](https://medlineplus.gov/lab-tests/cholesterol-levels/) |
+| Meals and triglycerides | [MedlinePlus](https://medlineplus.gov/lab-tests/triglycerides-test/) |
+| Understanding iron stores | [MedlinePlus](https://medlineplus.gov/lab-tests/ferritin-blood-test/) |
+| Iron in storage and in transit | [MedlinePlus](https://medlineplus.gov/lab-tests/iron-tests/) |
+| The protein that carries oxygen | [MedlinePlus](https://medlineplus.gov/lab-tests/hemoglobin-test/) |
+| Counting red blood cells | [MedlinePlus](https://medlineplus.gov/lab-tests/red-blood-cell-rbc-count/) |
+| How much space red cells take up | [MedlinePlus](https://medlineplus.gov/lab-tests/hematocrit-test/) |
+| Putting a blood count together | [MedlinePlus](https://medlineplus.gov/lab-tests/complete-blood-count-cbc/) |
+| Percentages and absolute counts | [MedlinePlus](https://medlineplus.gov/lab-tests/blood-differential/) |
+| How to read eGFR | [MedlinePlus](https://medlineplus.gov/lab-tests/estimated-glomerular-filtration-rate-egfr-and-gfr-tests/) |
+| Creatinine and kidney filtration | [MedlinePlus](https://medlineplus.gov/lab-tests/creatinine-test/) |
+| Protein in a urine sample | [MedlinePlus](https://medlineplus.gov/lab-tests/microalbumin-creatinine-ratio/) |
+| The thyroid signal | [MedlinePlus](https://medlineplus.gov/lab-tests/tsh-thyroid-stimulating-hormone-test/) |
+| Free and total thyroid hormone | [MedlinePlus](https://medlineplus.gov/lab-tests/thyroxine-t4-test/) |
+| Reading liver tests as a group | [MedlinePlus](https://medlineplus.gov/lab-tests/liver-function-tests/) |
+| Fluid balance and electrolytes | [MedlinePlus](https://medlineplus.gov/lab-tests/electrolyte-panel/) |
+| Total and ionized calcium | [MedlinePlus](https://medlineplus.gov/lab-tests/calcium-blood-test/) |
+| A signal of inflammation | [MedlinePlus](https://medlineplus.gov/lab-tests/c-reactive-protein-crp-test/) |
+| Vitamin D and bone health | [MedlinePlus](https://medlineplus.gov/lab-tests/vitamin-d-test/) |
+| B vitamins and red cells | [MedlinePlus](https://medlineplus.gov/lab-tests/vitamin-b-test/) |
+| Iron supplements and food | [MedlinePlus](https://medlineplus.gov/ency/article/007478.htm) |
+| Ferrous sulfate and drinks | [NHS](https://www.nhs.uk/medicines/ferrous-sulfate/how-and-when-to-take-ferrous-sulfate/) |
+| Pain medicines and the kidneys | [NIDDK](https://www.niddk.nih.gov/health-information/kidney-disease/keeping-kidneys-safe) |
+| Missed or delayed medicines | [NHS Specialist Pharmacy Service](https://sps.nhs.uk/articles/advising-on-missed-or-delayed-doses-of-medicines/) |
+| Swollen ankles, feet and legs | [NHS](https://www.nhs.uk/conditions/oedema/) |
+| Ibuprofen for children | [MedlinePlus](https://medlineplus.gov/ency/patientinstructions/000772.htm) |
+| Acetaminophen for children | [MedlinePlus](https://medlineplus.gov/ency/patientinstructions/000783.htm) |
+| Fever in children | [NHS](https://www.nhs.uk/symptoms/fever-in-children/) |
+| Nausea in early pregnancy | [NHS](https://www.nhs.uk/pregnancy/common-symptoms/vomiting-and-morning-sickness/) |
+| Urgent warning signs during and after pregnancy | [CDC](https://www.cdc.gov/hearher/maternal-warning-signs/index.html) |
+
+## Data exchanged with other apps
+
+The selective report uses an [HL7 FHIR R4 collection Bundle](https://hl7.org/fhir/R4/bundle.html) with [Observation](https://hl7.org/fhir/R4/observation.html) entries. A snapshot alone cannot establish that a laboratory has finalized a result. The reader checks [patient references](https://hl7.org/fhir/R4/references.html) and preserves relevant [status information](https://hl7.org/fhir/R4/codesystem-observation-status.html). See the [HL7 v2 field sources](importing.md#hl7-v2-lab-reports) for the separate file reader. CSV exports use [formula-injection precautions](https://owasp.org/www-community/attacks/CSV_Injection). Treat third-party spreadsheet contents as untrusted.
+
+For Apple imports see [Accessing Health Records](https://developer.apple.com/documentation/healthkit/accessing-health-records) and the [companion data boundary](security.md#iphone-transfers).
+
 ## MedlinePlus health topics
 
 Used by `server/haven/knowledge/references.py` (offline reference texts cited in answers as

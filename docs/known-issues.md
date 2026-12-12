@@ -1,15 +1,13 @@
 # Known issues
 
-Things we know are not right yet. None of them lets a wrong record into Haven without you
-seeing it first, but you should know about them.
+Haven is early software. Review the original source before relying on a result. Structured data can arrive without a separate review screen. Incorrect records, dates, names and advice are possible even when the UI shows no warning. See [the safety notes](safety.md) and [development measurements](brain-eval.md).
 
 ## Reading photos and scans
 
 - **Dates are the weakest part.** A handwritten log with the year written once at the top,
   or a table whose dates sit in an unusual place, can come back with no date. Haven flags
   these ("No year on the page; check the date") and waits for you.
-- **"Previous result" columns** are often skipped: the latest value is saved and the earlier
-  one is not. Nothing wrong is saved, but add the earlier result by hand if you want it.
+- **Previous result columns** need an unambiguous layout and date. Haven can skip earlier values or mistake a date. Check both columns. Enter missing results by hand after checking the original.
 - **Extra ticks.** Haven flags some correct items out of caution, most often a correct date
   taken from a table header. In our last test 12 of 68 correct items asked for a tick.
 - **Handwriting** is read by the main helper from the picture and is less reliable than
@@ -37,16 +35,15 @@ seeing it first, but you should know about them.
 
 ## Answers
 
-- **Speed.** On a 64 GB Mac your own records appear at once, the first words of the
-  explanation after about 5 seconds, and a finished answer after about 25 seconds.
-  The first answer after a pause takes longer while the helper starts.
+- **Speed.** Model startup, PDFs and long answers may take much longer than an ordinary question. If memory is tight, use Compact or work with the records and library without a model.
+- **Chart questions** work for specific test names and a few forms of wording. In Health, select the exact dates when there are synonyms or multiple sets of units. Comparisons can miss a change of laboratory or method if it isn't recorded. A saved answer can be out of date after a correction. Repeat the comparison.
+- **Checks in generated answers** may suppress a sensible question about a medicine, confuse dates, repeat themselves or miss an incorrect inference. A review can use the same model that wrote the answer. A missing warning is no assurance of safety.
 - **A file attached in chat** is read carefully before the answer, which takes about a
   minute for a scan (the notice may say half a minute). You can send without waiting.
 - **A page attached in chat that names someone else** is described as that person's page
   with no advice. If the name is printed surname first it may read oddly ("On Kearney's
   page").
-- **An emergency answer** can show an empty "What your records show" heading under the
-  card.
+- **Urgency checks** can miss emergencies or recommend help unnecessarily. They respond to what you type. Do not wait for them to interpret an attachment or recognize an emergency.
 - **Small Macs** (under 24 GB) use a smaller helper that makes more mistakes with numbers
   and wording; the second look catches many but not all.
 - **Sometimes too cautious about when to get care**, for example "today" for ordinary morning sickness in early pregnancy.
@@ -55,7 +52,10 @@ seeing it first, but you should know about them.
 ## Other
 
 - **One Mac, one vault.** There is no sync between Macs. Use an encrypted backup to move.
-- **Apple Health** comes in as an export file, not a live connection.
+- **iPhone** requires a separately signed build. Health Records provisioning, biometric authentication, camera capture, local network discovery and full transfers with real devices need physical-device testing. The simulator and local protocol tests cannot cover those conditions.
+- **Refreshing records** is user-initiated. Apple Health supports a ZIP export or a selected snapshot. Deletions and corrections on one device do not propagate automatically. Existing portal integrations read downloaded files. The native Mac folder sheet stops checking when closed.
+- **Formats** are partial. An HL7 report must be a supported final ORU message. CSV and TSV use named test and result columns. FHIR and C-CDA readers support a subset of clinical records. Unsupported findings can remain only in an original document. Some mixed files are refused to avoid assigning data to the wrong person.
+- **Privacy** depends on the macOS account and the device. A profile passcode does not create a separate encryption key. An exported PDF, JSON or CSV can be read outside Haven. See [security](security.md).
 - **English only**, United States reference ranges and medicine labels.
 - **The medicine "together" check** shows what FDA labels say about each other. It is not a
   complete interaction checker; a pharmacist is.

@@ -1,12 +1,12 @@
 # Dependencies
 
-Every third-party dependency and its licence. Append a row when you add one.
+Direct dependencies and selected bundled components. See [uv.lock](../server/uv.lock) and [pnpm-lock.yaml](../web/pnpm-lock.yaml) for exact package versions. The iPhone client links Apple platform frameworks including HealthKit, VisionKit, Network, Security, CryptoKit and Swift Charts. [XcodeGen](https://github.com/yonaskolb/XcodeGen) is a development tool used to refresh the checked-in project.
 
 | Package | Used by | Licence | Why |
 |---|---|---|---|
-| `sqlcipher3-wheels` 0.5.7 (bundles SQLCipher 4.12.0 community, SQLite 3.51.1) | vault | zlib/libpng (wrapper); SQLCipher community is BSD-style | Encrypted database with FTS5 and `contentless_delete` (verified). zlib is not on the builders' list literally; more permissive than MPL; lead asked to confirm. |
+| `sqlcipher3-wheels` 0.5.7 (bundles SQLCipher 4.12.0 community, SQLite 3.51.1) | vault | zlib/libpng (wrapper); SQLCipher community is BSD-style | Encrypted database with FTS5 and `contentless_delete`. |
 | `cryptography` 51.0.1 | vault | Apache-2.0 OR BSD-3-Clause | AES-256-GCM for stored originals and backups, HKDF, scrypt. |
-| Fraunces variable font (woff2 from `@fontsource-variable/fraunces` 5.3.1, committed in `macos/Resources/Fonts/` with `OFL.txt`) | shell | SIL OFL 1.1 | The launch view's `haven.` wordmark and the app icon use the same face as the web interface. A font licence; the web interface already bundles it. |
+| Fraunces variable font (woff2 from `@fontsource-variable/fraunces` 5.3.1, committed in `macos/Resources/Fonts/` with `OFL.txt`) | shell | SIL OFL 1.1 | The Mac and iPhone apps use the same display face as the web interface. |
 | `openmed` 4.0.0 (optional, `specialists` extra) | specialists | Apache-2.0 | MLX model classes for the OpenMed tagger and privacy filter (`openmed.mlx.models.load_model`). Pulls `faker` (MIT), `jieba` (MIT), `jsonschema` (MIT), `pysbd` (MIT), `pyyaml` (MIT), `referencing`/`rpds-py`/`attrs` (MIT). |
 | `mlx` 0.32.5 + `mlx-metal` (optional, `specialists`) | specialists | MIT | Runs the add-on models on the Apple GPU. |
 | `tokenizers` 0.23.3 (optional, `specialists`) | specialists | Apache-2.0 | Reads each model's `tokenizer.json`. Pulls `huggingface-hub` (Apache-2.0), `hf-xet` (Apache-2.0), `tqdm` (MPL-2.0 AND MIT), `fsspec` (BSD-3-Clause), `filelock` (MIT); Haven never calls the Hub through them. |
@@ -31,7 +31,7 @@ Every third-party dependency and its licence. Append a row when you add one.
 | `pydicom` 3.0.2 (`importers`) | importers | MIT | Reads DICOM headers and pixels. |
 | `python-gdcm` 3.2.6 (`importers`) | importers | Apache-2.0 (GDCM itself BSD-3-Clause) | Pixel decoders for JPEG lossless, JPEG-LS and JPEG 2000 DICOM. `pylibjpeg-libjpeg` was not used (GPL-3.0). |
 | `pyobjc-framework-vision` 13.1 (`importers`; pulls `pyobjc-core`, `pyobjc-framework-cocoa`, `-quartz`, `-coreml`) | importers | MIT | macOS Vision for on-device OCR and page detection in photos. |
-| `reportlab` 5.1.3 (`fixtures` extra, test data only, not used by the app) | importers (fixtures) | BSD-3-Clause | Generates the synthetic lab-report and discharge-summary PDFs in `fixtures/build.py`. Pulls `charset-normalizer` (MIT). |
+| `reportlab` 5.1.3 (`fixtures` extra, test data and sample PDF when available) | importers (fixtures) | BSD-3-Clause | Generates the synthetic lab-report and discharge-summary PDFs in `fixtures/build.py`. Pulls `charset-normalizer` (MIT). |
 | Public sample files in `fixtures/public/` (Synthea FHIR and C-CDA, HL7 C-CDA examples, HL7 FHIR DSTU2 examples, a CC0 chest X-ray) | importers (tests only) | CC0 or public domain; see `fixtures/README.md` and `fixtures/public/SOURCES.json` | Real-world-shaped test inputs. Never shipped in the app. pydicom's sample images are read from the installed package at test time, not copied. |
 | `pyzipper` 0.4.0 (core) | importers | MIT | Opens password-protected zips (AES, as MyChart and kp.org make them, and ZipCrypto) once the person types the password. Pulls `pycryptodomex` 3.24.2 (BSD-2-Clause, parts public domain). |
 | openFDA drug labels (377, fetched at install by `haven medicines build`; list in `specialists/data/medicine_labels.tsv`) | specialists | Public domain, CC0 1.0 (https://open.fda.gov/license/) | Offline medicine reference: "what the label says" and label passages naming another medicine or its class. Credit line "Source: FDA drug labels via openFDA" shown with every answer. |
