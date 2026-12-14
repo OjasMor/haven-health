@@ -432,9 +432,10 @@ class HavenBrain:
         missed = standalone and care.missed_dose(context, content)
         pain_check = standalone and care.pain_medicine(context, content)
         iron = standalone and care.iron_food(context, content)
+        cold_label = simple and care.cold_label_question(content)
         medicine_check = bool(product or missed or pain_check or iron)
         expecting = simple and kind == "symptom" and care.pregnancy_nausea(content)
-        if medicine_check:
+        if medicine_check or cold_label:
             kind = "medicine"
         run = _Run(
             context=context, kind=kind,
@@ -458,6 +459,10 @@ class HavenBrain:
         if (records_md and member and kind == "result" and not (attached or attachments or emergency)):
             records_md = records_section.with_guides(context, records_md)
         conditions = [s.label for s in context.sources if s.kind == "condition"] if member else []
+        if records_md and cold_label:
+            ref = care.cite(context, care_notes.COLD_LABEL)
+            records_md += f"**Check both labels**\n\n{care_notes.COLD_LABEL.text} {ref}\n\n"
+            context.text += "\nGENERAL BACKGROUND FOR THE LABEL QUESTION: " + care_notes.COLD_LABEL.text
         if records_md and expecting:
             records_md += care.pregnancy_note(context)
             run.filter.pregnancy_nausea = True
@@ -606,11 +611,16 @@ class HavenBrain:
                            "check-up. If there is no indication of a problem, suggest reviewing the "
                            "pattern with the child's clinician at a routine visit. Address any actual "
                            "concerns or symptoms separately.")
+            if cold_label:
+                system += ("\n\nFocus on active ingredients. Do not assume the products' contents "
+                           "from a brand name. Avoid a diagnosis and ask whether anything was already taken.")
             if selected:
                 system += ("\n\nFocus on the results selected in the records section. Use the exact "
                            "dates chosen, even if they are older. Do not substitute the newest result. "
                            "The person can already see the numbers and calculations. Explain the "
                            "meaning, not the arithmetic. The first selected reading has no earlier baseline. "
+                           "Never subtract a bound like <5 as though it were a measurement. Explain why "
+                           "an exact difference cannot be calculated when a result is a limit. "
                            "Avoid repeating the comparison even in a follow-up question. Use the reading "
                            "guide when relevant. Do not guess at causes or rank diagnoses. Distinguish "
                            "percentage points from percent change. Do not compute distances from a "

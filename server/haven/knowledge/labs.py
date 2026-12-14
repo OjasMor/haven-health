@@ -1459,7 +1459,7 @@ _UNIT_ALIASES: dict[str, str] = {
     "mm/h": "mm/h", "mm/hr": "mm/h", "mm/hour": "mm/h",
     "ratio": "ratio", "{ratio}": "ratio", "{inr}": "ratio", "inr": "ratio", "index": "ratio",
     "ph": "pH", "[ph]": "pH",
-    "ml/min/1.73m2": "mL/min/1.73m2", "ml/min/1.73m^2": "mL/min/1.73m2",
+    "ml/min/1.73m²": "mL/min/1.73m2", "ml/min/1.73m2": "mL/min/1.73m2", "ml/min/1.73m^2": "mL/min/1.73m2",
     "ml/min/{1.73_m2}": "mL/min/1.73m2", "ml/min/1.73sqm": "mL/min/1.73m2",
     "ml/min/1.73": "mL/min/1.73m2", "ml/min": "mL/min/1.73m2",
     # vitals

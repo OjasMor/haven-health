@@ -17,7 +17,7 @@ def cite(context: Context, note: care.Note) -> str:
     return f"[{context.aliases.reference(note.id, note.title)}]"
 
 
-_DRUG = r"(?:children['’]s )?(?P<name>ibuprofen|acetaminophen|paracetamol)"
+_DRUG = r"(?:children['’]s )?(?P<name>ibuprofen|motrin|advil|acetaminophen|paracetamol|tylenol)"
 _FOR_FEVER = r"(?: for (?:(?:his|her|their|a|the) )?(?:fever|high temperature))?"
 
 
@@ -31,6 +31,10 @@ def child_medicine(context: Context, question: str) -> care.Note | None:
     who = rf"(?:{re.escape(names[0])}|him|her|them|(?:my|our) (?:child|daughter|son|kid))"
     q = " ".join(question.split())
     for form in (
+        rf"(?:(?:i |we )?(?:found|have) )?{_DRUG}(?: in the (?:cupboard|cabinet))?[.?!] "
+        rf"can (?:i|we) (?:work out|calculate|estimate) (?:how much to give {who}|the dose) "
+        rf"(?:from|using|based on) (?:the |her |his |their )?(?:old |recorded |last )?weight"
+        rf"(?: (?:in|on) (?:his|her|their|the) (?:chart|records))?",
         rf"how much (?:of )?{_DRUG} (?:can|should|could|do) (?:i|we) give (?:to )?{who}",
         rf"how much (?:can|should|could) {who} (?:have|take) of {_DRUG}",
         rf"what(?:['’]s| is)? (?:the )?(?:right |correct )?dose of {_DRUG} "
@@ -38,7 +42,7 @@ def child_medicine(context: Context, question: str) -> care.Note | None:
     ):
         match = re.fullmatch(form + _FOR_FEVER + r"\s*[?.]?", q, re.I)
         if match:
-            return care.CHILD_IBUPROFEN if match["name"].lower() == "ibuprofen" else care.CHILD_ACETAMINOPHEN
+            return care.CHILD_IBUPROFEN if match["name"].lower() in ("ibuprofen", "motrin", "advil") else care.CHILD_ACETAMINOPHEN
     return None
 
 
@@ -174,6 +178,14 @@ def iron_response(context: Context) -> tuple[str, AnswerCard]:
                         "What if iron upsets my stomach?"],
     )
     return body, card
+
+
+def cold_label_question(text: str) -> bool:
+    """An ingredient question, never a substitute for screening a possible exposure."""
+    return bool(re.search(r"\b(?:acetaminophen|tylenol|paracetamol|apap)\b", text, re.I)
+                and re.search(r"\b(?:cold|flu|cough)\b", text, re.I)
+                and re.search(r"\b(?:syrup|medicine|remed(?:y|ies)|liquid|capsules?|tablets?)\b", text, re.I)
+                and re.search(r"\b(?:label|ingredient|fine print|package|box)s?\b", text, re.I))
 
 
 def pregnancy_nausea(question: str) -> bool:

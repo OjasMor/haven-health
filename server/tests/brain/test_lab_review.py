@@ -662,3 +662,37 @@ async def test_two_selected_dates_have_a_baseline_and_a_direction(family, line, 
     saved = v.get_conversation(chat.id).messages[-1]
     assert (line in saved.content) != wrong
     assert saved.summary == summary
+
+
+def test_printed_kidney_unit_and_changing_lab_range(family):
+    from haven.brain.checks import direction_mismatches
+    from haven.brain.selection import ground_selection
+
+    v, a, _ = family
+    record = add(v, a, "2026-03-01", 85, "eGFR", "mL/min/1.73 m²")
+    first = add(v, a, "2026-04-01", 105, "LDL", "mg/dL", ref_high=100)
+    second = add(v, a, "2026-05-01", 105, "LDL", "mg/dL", ref_high=110)
+    ctx = build_context(v, a.id, "Show the changes").readings_only()
+    result = ground_selection(ctx, v, a, [record, first, second])
+    assert "85 mL/min/1.73 m²" in result
+    assert not direction_mismatches(result, ctx.facts)
+    assert direction_mismatches("LDL on April 1, 2026, 105 mg/dL is normal.", ctx.facts)
+
+
+def test_a_printed_bound_is_not_an_operand(family):
+    from haven.brain.checks import ReadingCheck
+    from haven.brain.selection import ground_selection
+
+    v, a, _ = family
+    first = add(v, a, "2026-01-01", None, value_text="<12")
+    second = add(v, a, "2026-03-01", 22)
+    ctx = build_context(v, a.id, "What changed?").readings_only()
+    result = ground_selection(ctx, v, a, [first, second])
+    assert "exact change" in result
+    check = ReadingCheck(ctx.facts, selected=True)
+    assert check.mismatch("Your reading went up by 10.")
+    assert check.mismatch("The difference between the two values is ten units.")
+    assert check.mismatch("The actual amount was somewhere between zero and 11.9.")
+    assert check.mismatch("The value could be as high as 11.9.")
+    assert not check.mismatch("The reported value was less than 12.")
+    assert not check.mismatch("The exact difference is unknown.")

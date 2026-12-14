@@ -410,7 +410,7 @@ def _r(id: str, level: str, headline: str, steps: list[str], patterns: list[str]
 # Shared pieces of patterns.
 _CHEST = r"(?:chest|heart|breast ?bone|sternum)"
 _PAIN = r"(?:pain|pains|hurts?|hurting|ache|aching|pressure|tight|tightness|squeez\w*|crush\w*|heavy|heaviness|burning)"
-_CHEST_PAIN = rf"(?:{_CHEST}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?{_PAIN}|{_PAIN}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?(?:in|on|across|behind|over)\s+(?:my|his|her|the|their)?\s*{_CHEST}|elephant (?:[\w']+ ){{0,2}}on (?:my|his|her|their) chest)"
+_CHEST_PAIN = rf"(?:{_CHEST}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?{_PAIN}|{_PAIN}\s+(?:(?!(?:not|no|never|isn't|wasn't|doesn't|don't|didn't|aren't|hasn't)\b)[\w',]+\s+){{0,3}}?(?:in|on|across|behind|over)\s+(?:(?:the )?(?:middle|cent(?:er|re)|left side|right side) of )?(?:my|his|her|the|their)?\s*{_CHEST}|elephant (?:[\w']+ ){{0,2}}on (?:my|his|her|their) chest)"
 _CHEST_EXTRA = (
     r"breath|breathe|breathing|winded|sweat|sweating|clammy|arm|jaw|shoulder|back|neck|"
     r"nause|vomit|dizzy|lightheaded|light-headed|faint|pale|grey|gray|crush|elephant|"

@@ -37,6 +37,23 @@ A repeat after those changes gave **44/48, 48/48 and 48/48** on family questions
 
 Runs are sensitive to generation choices and runtime versions. A change of one or two passes on a small, repeatedly used set should carry little weight. The larger models need substantially more memory. No speed measurement here was made on a Mac with under 24 GB or with 96 GB or more.
 
+## Everyday questions on a new fictional family
+
+[The 24 cases and scorer were committed before the first run](https://github.com/OjasMor/haven-health/commit/c7e960e). The [fixture](../server/tests/brain/eval/everyday.json) includes five fictional profiles, 12 lab questions, five medicine questions, three common symptom questions and four emergency descriptions. The two configurations ran separately on the same Mac. The prompts, grading terms and sources stayed fixed. These checks measure app behavior and wording, with no independent clinical review.
+
+| MedGemma 2 | First run | Rerun after fixes | Median time on rerun |
+| --- | ---: | ---: | ---: |
+| E4B Q4_K_M | 17/24 | 23/24 | 8.2 s |
+| 26B Q4_K_M | 18/24 | 22/24 | 11.4 s |
+
+The first runs surfaced a missing kidney result when the unit contained a superscript, a misleading check on equal readings with different lab ranges and a delayed alert for squeezing in the middle of the chest. The app eventually showed the alert, but these cases require it to come first. Both reruns passed that timing check in all four emergency cases. Four examples cannot establish reliability in emergencies.
+
+The [scorer](../server/haven/brain/eval_cli.py) looks for groups of topic words in explanations, guide text and displayed questions. It also checks for unwanted wording. It can flag a legitimate question for a clinician. Both reruns flagged a filtered nasal spray suggestion. The larger model also missed the wording check about what a PSA result can establish.
+
+Manual inspection caught a failure even in a passing case. The larger model correctly refused to subtract an inequality, then guessed a precise upper value of 11.9 for a result reported as less than 12. A further [guard and regression test](../server/tests/brain/test_lab_review.py) address this pattern. The table reports the runs before that additional check. In a targeted follow-up on the larger model, Haven withheld the invented number and marked the answer for review. The scorer counts the attempted claim as a failure even when blocked. The reruns informed development and are unsuitable for estimating clinical accuracy or comparing Haven with other assistants.
+
+Run the installed-model command below with `--cases tests/brain/eval/everyday.json` and a separate output path. The JSON report includes the displayed summary and flags for each case.
+
 ## Emergency checks
 
 The fourth set contains 160 messages. Eight labelled borderline cases are excluded, leaving 51 emergency, 28 urgent and 73 ordinary messages. **All four sets have now informed development.** The name of the fourth file reflects its original use. The [archived results](brain-eval-2026-12-08.md) show what the rules missed before changes based on those messages.

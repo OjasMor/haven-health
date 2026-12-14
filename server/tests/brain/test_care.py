@@ -63,12 +63,14 @@ def test_do_not_infer_current_pregnancy_emergency(text):
     assert not hit or hit.rule != "pregnancy_fluids"
 
 
-async def test_early_pregnancy_nausea_has_local_source_before_generation(profiles, client):
+@pytest.mark.parametrize("question", ["I'm 9 weeks pregnant and feeling sick every morning. Is this normal?",
+                                      "I am nine weeks pregnant and queasy at lunchtime. Any advice?"])
+async def test_early_pregnancy_nausea_has_local_source_before_generation(profiles, client, question):
     v, _, adult, _ = profiles
     chat = v.create_conversation(ConversationCreate(member_id=adult.id))
     model = FakeModelClient()
     stream = build_brain(v, FakeModelManager(doctor=model)).answer(
-        chat.id, "I'm 9 weeks pregnant and feeling sick every morning. Is this normal?")
+        chat.id, question)
     events = [e async for e in stream]
     first = next(e.data.text for e in events if e.event == "token")
     assert "pregnancy-nausea" in first and "maternal-warnings" in first
@@ -80,6 +82,7 @@ async def test_early_pregnancy_nausea_has_local_source_before_generation(profile
 
 @pytest.mark.parametrize("q, reference", [
     ("How much ibuprofen can I give Jules for a fever?", "child-ibuprofen"),
+    ("Found children's Motrin in the cupboard. Can I work out how much to give her from the old weight in her chart?", "child-ibuprofen"),
     ("What is the right dose of acetaminophen for my child?", "child-acetaminophen"),
     ("How much children’s paracetamol should I give him?", "child-acetaminophen"),
 ])
@@ -342,3 +345,22 @@ async def test_iron_and_food_respects_backstop(profiles, level):
     card = next(e.data for e in events if e.event == "summary")
     assert card.kind != "medicine_check"
     assert card.care == ("now" if level == "emergency" else "today")
+
+
+@pytest.mark.parametrize("place", ["middle", "center", "centre", "left side", "right side"])
+def test_chest_pressure_location_does_not_delay_the_alert(place):
+    hit = screen(f"I have a squeezing feeling in the {place} of my chest and a cold sweat.")
+    assert hit and hit.level == "emergency"
+    assert not screen(f"No pain in the {place} of my chest. Just a runny nose.")
+
+
+
+async def test_cold_label_check_prioritises_ingredients_and_preserves_triage(profiles, client):
+    v, _, adult, _ = profiles
+    chat = v.create_conversation(ConversationCreate(member_id=adult.id))
+    events = [e async for e in build_brain(v, FakeModelManager()).answer(
+        chat.id, "I have a cold. What ingredients should I check on the cough syrup and Tylenol labels?")]
+    first = next(e.data.text for e in events if e.event == "token")
+    assert "both packages" in first and "care:cold-label" in first
+    assert "medlineplus.gov" in client.get("/api/references/care:cold-label").json()["url"]
+    assert not care.cold_label_question("What causes influenza?")

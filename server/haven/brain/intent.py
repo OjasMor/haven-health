@@ -13,7 +13,7 @@ from haven.knowledge import labs
 
 _SYMPTOM = re.compile(
     r"\b(?:pain|painful|ache|aches|aching|hurts?|hurting|sore|fever|temperature|temp|cough\w*|"
-    r"rash|itch\w*|vomit\w*|throw(?:ing)? up|sick|nause\w*|diarrh\w*|constipat\w*|dizz\w*|"
+    r"rash|itch\w*|vomit\w*|throw(?:ing)? up|sick|queasy|queasiness|nause\w*|diarrh\w*|constipat\w*|dizz\w*|"
     r"faint\w*|tired|fatigue|exhausted|swell\w*|swollen|lump|bump|bleed\w*|blood in|headache|"
     r"migraine|breath\w*|wheez\w*|cold|flu|sneez\w*|runny|congest\w*|numb\w*|tingl\w*|"
     r"burn\w*|cramp\w*|insomnia|can't sleep|trouble sleeping|anxious|anxiety|low mood|"

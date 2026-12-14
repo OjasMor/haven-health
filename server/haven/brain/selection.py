@@ -76,6 +76,9 @@ def ground_selection(context: Context, vault: Vault, member: Member, records: li
             ))
             parts.append(f"**{name}** on {detail} [{alias}]")
         line = "- " + ". ".join(parts) + "."
+        if len(points) > 1 and any(p.value is None for p in points):
+            line += (" A value reported as a limit or in words is not an exact measurement. "
+                     "You can’t subtract these results to get an exact change.")
         if len(points) == 2 and all(p.value is not None for p in points):
             first, last = points
             if reason:

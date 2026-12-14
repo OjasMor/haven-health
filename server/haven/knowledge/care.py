@@ -87,5 +87,13 @@ IRON_DRINKS = Note(
     "https://www.nhs.uk/medicines/ferrous-sulfate/how-and-when-to-take-ferrous-sulfate/",
 )
 
-BY_ID = {note.id: note for note in (IRON_FOOD, IRON_DRINKS, KIDNEY_MEDICINES, MISSED_DOSE, SWELLING, CHILD_IBUPROFEN, CHILD_ACETAMINOPHEN,
+COLD_LABEL = Note(
+    "care:cold-label", "Acetaminophen in cold medicines", "MedlinePlus",
+    "Some cold and flu products contain acetaminophen, also called paracetamol or APAP. "
+    "Taking two products containing it can cause serious liver damage. Check the active "
+    "ingredients on both packages and ask a pharmacist to review them before using either.",
+    "https://medlineplus.gov/druginfo/meds/a681004.html",
+)
+
+BY_ID = {note.id: note for note in (COLD_LABEL, IRON_FOOD, IRON_DRINKS, KIDNEY_MEDICINES, MISSED_DOSE, SWELLING, CHILD_IBUPROFEN, CHILD_ACETAMINOPHEN,
                                     CHILD_FEVER, MORNING, MATERNAL)}

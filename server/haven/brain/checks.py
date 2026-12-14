@@ -254,6 +254,13 @@ def direction_mismatches(answer: str, facts: list[LabFact]) -> list[Mismatch]:
                 continue
             value = norm_number(str(f.value))
             for m in re.finditer(rf"(?<![\d.]){re.escape(value)}(?![\d])", sent):
+                # Two reports can show the very same value with different
+                # flags. Bind an explicit collection date to this number.
+                dated = re.search(rf"\bon ({_DATE}),?\s*$", sent[:m.start()], re.I)
+                if (dated and f.date and not _same_date(f.date, dated)
+                        and any(other.key == f.key and other.member_name == f.member_name
+                                and other.value == f.value and _same_date(other.date, dated) for other in facts)):
+                    continue
                 if owners:
                     named = owners.named(sent[:m.start()])
                     if named and f.member_name not in named:
@@ -528,6 +535,20 @@ def _change_fits(f: LabFact, claim: re.Match[str], end: re.Match[str] | None = N
     return abs(delta) == float(raw)
 
 
+# A censoring bound gives no measurement resolution. For example <12
+# doesn't say that 11.9 was the largest possible result.
+_INVENTED_BOUND = re.compile(
+    r"\b(?:actual |true |first |earlier |previous |reported )?(?:amount|level|reading|result|value)"
+    r"\s+(?:was|is|could be|could have been|may be|must be|might be)\s+(?:somewhere |anywhere )?"
+    r"(?:between (?:zero|\d+(?:\.\d+)?) and \d|as high as \d|at most \d)", re.I)
+_EXACT_DELTA = re.compile(
+    r"\b(?:(?:difference|increase|decrease|change|drop|rise|gap)\b[^.!?]{0,64}\b(?:is|of|was|equals|would be)"
+    r"|(?:rose|fell|increased|decreased|changed|dropped|went up|went down) by)"
+    r"\s+(?:(?:about|approximately|exactly|only|roughly)\s+)?(?:\d+|one|two|three|four|five|six|"
+    r"seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|a hundred)\b", re.I)
+
+
 class _SelectedPair:
     """In one pair, 'the second reading' has an unambiguous meaning.
 
@@ -603,6 +624,9 @@ class ReadingCheck:
         self.by_name: dict[str, list[LabFact]] = {}
         self.pressures = [f for f in facts if f.value2 is not None]
         self.trends = [f for f in facts if f.value2 is None and len(f.points) >= 2]
+        self.limited = (facts[0].name if selected and len(facts) >= 2
+                        and len({(f.member_name, f.key) for f in facts}) == 1
+                        and any(f.value is None for f in facts) else None)
         self.pair = None
         if (selected and len(facts) == 2 and len(self.trends) == 1 and len(self.trends[0].points) == 2
                 and len({(f.member_name, f.key) for f in facts}) == 1 and all(f.date for f in facts)):
@@ -663,6 +687,10 @@ class ReadingCheck:
     def mismatch(self, text: str) -> Mismatch | None:
         if self.trends and (issues := shape_mismatches(text, self.trends, self.owners)):
             return issues[0]
+        if self.limited:
+            plain = re.sub(r"[*_`]", "", text)
+            if _EXACT_DELTA.search(plain) or _INVENTED_BOUND.search(plain):
+                return Mismatch(self.limited, text[:200])
         if self.pair:
             for sentence in _sentences(re.sub(r"[*_`]", "", text)):
                 if issue := self.pair.mismatch(sentence):
