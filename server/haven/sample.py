@@ -10,6 +10,7 @@ import secrets
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -72,7 +73,7 @@ def _link_installed(source: Path, destination: Path) -> None:
 
 
 @contextmanager
-def sample_app(*, installed: bool = False) -> Iterator[FastAPI]:
+def sample_app(*, installed: bool = False, today: date | None = None) -> Iterator[FastAPI]:
     from haven.app import create_app
     from haven.db.demo import seed
     from haven.db.vault import open_vault
@@ -92,7 +93,7 @@ def sample_app(*, installed: bool = False) -> Iterator[FastAPI]:
                 _link_installed(models, config.models_dir(home))
             vault = open_vault(home, encrypted=True, key_store=store)
             try:
-                seed(vault, quiet=True)
+                seed(vault, today=today, quiet=True)
                 vault.set_meta("onboarding_done", "1")
                 yield create_app(home, token=secrets.token_urlsafe(32), vault=vault, specialists=[], sample=True)
             finally:

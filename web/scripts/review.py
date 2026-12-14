@@ -4,6 +4,7 @@ import secrets
 import subprocess
 import threading
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
 import uvicorn
@@ -39,7 +40,8 @@ def run_ui(app, script, **extra):
 def main():
     from haven.sample import sample_app
 
-    with sample_app() as app, temp_vault(encrypted=True) as empty:
+    # Pin the fictional collection dates asserted in sample.mjs. Normal tours roll forward.
+    with sample_app(today=date(2026, 12, 12)) as app, temp_vault(encrypted=True) as empty:
         other = create_app(empty.home, vault=empty, model_manager=FakeModelManager(), specialists=[])
         with running(other, "NEIGHBOR") as env:
             run_ui(app, "sample.mjs", **env)

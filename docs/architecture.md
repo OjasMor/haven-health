@@ -42,6 +42,8 @@ Android ─► encrypted ZIP ─► file picker ──┼── import and revie
 
 ## Follow one question
 
+- **Quick lookup** on Today takes a separate path. A local POST carries only the search text. [The endpoint](../server/haven/api/ask.py) uses the configured emergency number and the text-only safety screen before the [topic search](../server/haven/knowledge/lookup.py). It opens no conversation, model or patient chart. A matching title or synonym can show a test explanation, a guide or sections from the locally installed MedlinePlus library. Selecting a source opens its local copy. The person can choose to visit a publisher’s site separately.
+
 - Ask screens the user's words before waiting on attachments. A recognized immediate emergency uses fixed instructions. An additional local model check can raise the urgency while the answer is being prepared. See [safety](safety.md) for the limitations.
 - [Comparison](../server/haven/brain/comparison.py) handles narrowly matched history questions with no model. It uses up to eight readings per named test for one to three tests, or only the exact records selected in Health. It compares two trajectories on their last two shared dates. A dated answer stores a snapshot on each citation so the chart does not change when new records arrive.
 - Other questions use [the answer service](../server/haven/brain/service.py). It resolves the person and attachments, assembles relevant records, and sends a context event followed by the facts. For a selected lab explanation, the context stays on those readings. It excludes current treatments, unrelated history and general record lookup tools.

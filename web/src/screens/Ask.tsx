@@ -285,7 +285,8 @@ function ChartSuggestions({ memberId }: { memberId: string | null }) {
   const choices = (labs.data ?? []).filter(s => s.points.length > 1 && s.points.every(p => p.record_id))
     .sort((a, b) => b.points.length - a.points.length).slice(0, 4);
   return <div className="ask-empty">
-    <h2>Explore your results</h2>
+    <h2>{choices.length ? "Explore your results" : "What would you like to look up?"}</h2>
+    <a className="trend-link" href={href("/today", { member: memberId })}><Icon name="book" size={16} /> Quick lookup · Browse health topics without saving a chat</a>
     <p className="soft">{!memberId ? "Choose someone above to compare their tests." :
       "See the numbers and the range on each date. Each reading opens its source."}</p>
     {memberId && <ul className="suggestions">
@@ -314,7 +315,7 @@ function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: str
     <div className="ask-empty">
       <h2>What would you like to understand?</h2>
       <p className="soft">
-        Ask about a symptom, a result or a medicine for {who}. Haven reads the records on this Mac, says what they show and what it could mean, and shows where each part came from.
+        Ask a health question for {who}, even without records. When records help, you can open the sources behind the answer.
       </p>
       <ul className="suggestions">
         {list.slice(0, 4).map((s, i) => (

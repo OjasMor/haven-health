@@ -372,6 +372,13 @@ def _rerank(terms: list[str], rows: list[tuple]) -> list[tuple]:
     return [s[2] for s in scored]
 
 
+def topic_names(*, home: Path) -> list[tuple[str, str, list[str]]]:
+    """Public titles and alternate names, excluding the articles and any user data."""
+    with _Source(home) as conn:
+        return [(rid, title, json.loads(names or "[]")) for rid, title, names in
+                conn.execute("SELECT id, title, names FROM topics ORDER BY title")]
+
+
 def search(query: str, limit: int = 3, *, home: Path | None = None) -> list[Reference]:
     """Best-matching references for any user text (built index if present, else the seed)."""
     terms = _terms(query or "")

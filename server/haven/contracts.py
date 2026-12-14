@@ -972,6 +972,24 @@ class Emergency(_Model):
     rule: str | None = None
 
 
+class LookupQuestion(_Model):
+    content: str = Field(min_length=1, max_length=4000, repr=False)
+
+
+class ReadingTopic(_Model):
+    title: str
+    summary: str
+    sections: dict[str, str] = Field(default_factory=dict)
+    source: str
+    reference_id: str | None = None
+    question: str | None = None
+
+
+class QuickLookup(_Model):
+    emergency: Emergency | None = None
+    topics: list[ReadingTopic] = Field(default_factory=list)
+
+
 class QuestionScreen(_Model):
     """Before attachment upload, screen symptoms and check who was selected."""
 

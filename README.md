@@ -6,6 +6,7 @@ Your records and the medical model live on your Mac.</p>
 
 <p align="center">
 <a href="#install">Install</a> ·
+<a href="#ask-a-question">Ask a question</a> ·
 <a href="#try-it-with-a-fictional-family">Try the sample</a> ·
 <a href="#bring-your-records">Connect your records</a> ·
 <a href="#on-iphone">iPhone</a> ·
@@ -40,6 +41,16 @@ during setup or later in Settings. No account, API key or subscription is requir
 - With a compatible Swift toolchain, the installer builds a native Mac app with iPhone transfers and a folder picker. Otherwise it opens the same local interface in your browser. Some document features require newer macOS versions or developer tools.
 - The app is signed locally and has no Apple notarization. The installer uses `~/Library/Application Support/Haven` and requires internet access for downloads. Allow time and space for them.
 - To update, back up your vault, quit Haven and run the command again. The [uninstaller](uninstall.sh) can keep or remove your records.
+
+## Ask a question
+
+Open **Today**. You can start without importing a single record.
+
+- **Quick lookup** finds health topics and lab guides on your Mac. Try **Sleep better**, open **How can I get better sleep?**, or type “What is ferritin?” You can read the full source offline. This mode uses no model, reads no family records and saves no conversation. Use **Clear** to remove your lookup from the screen.
+- **Ask Haven** starts a conversation using the medical model you download. Describe a symptom in your own words, check what to ask a pharmacist or choose a lab result to explain. Check the name beside the question before sending. Conversations stay in the local vault.
+- **Bring the evidence.** Ask “How have my ferritin and hemoglobin changed together?” or choose exact readings in Health. Select a date, open the original lab report and save questions for your next appointment.
+
+Quick lookup matches topic names. It can miss a topic or a warning sign. It cannot assess your symptoms. Use the [safety notes](docs/safety.md) to understand the limits of both modes.
 
 ## Try it with a fictional family
 

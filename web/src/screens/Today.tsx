@@ -32,6 +32,7 @@ import {
 import { dedupeMedicines, foldSameAs } from "../lib/merge";
 import { errorWords, useResource } from "../lib/hooks";
 import { askHaven, href, navigate } from "../lib/router";
+import { QuickLookup } from "../components/QuickLookup";
 import { LabSpotlight } from "../components/LabReview";
 import { measured, readingIds, reviewRows, when } from "../lib/labs";
 
@@ -44,6 +45,11 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
   const { focus, status, download } = useApp();
   const first = useMemo(() => reviewRows(labs)[0], [labs]);
   const att = useChatAttachments(focus);
+  const [book, setBook] = useState(!status.ready);
+  const [query, typeQuery] = useState("");
+  const [lookup, setLookup] = useState("");
+  const [dropHint, setDropHint] = useState(false);
+  const quick = book || !status.ready;
 
   useEffect(() => {
     const on = () => ref.current ? ref.current.focus() : navigate("/ask", { member: memberId });
@@ -55,15 +61,20 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
     const on = (e: Event) => {
       const files = (e as CustomEvent<File[]>).detail;
       if (files?.length) {
+        if (quick || status.sample) { setDropHint(true); return; }
         void att.add(files);
         ref.current?.focus();
       }
     };
     window.addEventListener(TODAY_DROP, on);
     return () => window.removeEventListener(TODAY_DROP, on);
-  }, [att.add]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [att.add, quick, status.sample]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = () => {
+    if (quick) {
+      setLookup(query.trim());
+      return;
+    }
     const q = text.trim();
     if (att.busy) return;
     const ready = att.items.filter((x) => x.state === "ready");
@@ -80,26 +91,16 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
       send();
     }
   };
-  if (!status.ready && !att.items.length && !text) {
-    const installing = download?.state === "downloading";
-    return (
-      <section className="today-library">
-        <div>
-          <h2>Understand a lab test</h2>
-          <p>Look up names, abbreviations and what each test measures. Works offline.</p>
-          {!status.sample && <a className="trend-link" href="#/settings/advanced">
-            {installing ? `Downloading the model for Ask Haven, ${Math.round(download.progress * 100)}%` : "Set up a local model for Ask Haven"}
-            <Icon name="arrowRight" size={15} />
-          </a>}
-        </div>
-        <LabLibrary memberId={memberId} labs={labs} label="Look up a test" />
-      </section>
-    );
-  }
+  const installing = download?.state === "downloading";
+  const clearLookup = () => { typeQuery(""); setLookup(""); setDropHint(false); ref.current?.focus(); };
+  const starter = (message: string) => {
+    setText(message);
+    ref.current?.focus();
+  };
   const who = focus ? (focus.relation?.toLowerCase() === "me" ? "you" : firstName(focus.name)) : "anyone";
   return (
     <form
-      className={`today-ask${over ? " is-over" : ""}`}
+      className={`today-ask${quick ? " is-lookup" : ""}${over ? " is-over" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         send();
@@ -117,38 +118,76 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
         e.preventDefault();
         e.stopPropagation();
         setOver(false);
+        if (quick || status.sample) { setDropHint(true); return; }
         void att.add(files);
       }}
     >
       <div className="today-ask-top">
-        <label htmlFor="today-ask" className="today-ask-label">
-          <Icon name="ask" size={21} />Ask Haven
-        </label>
+        <div className="question-modes" role="group" aria-label="Question mode">
+          {status.ready && <button type="button" aria-pressed={!quick} onClick={() => {
+            setBook(false); setLookup(""); typeQuery(""); setDropHint(false); ref.current?.focus();
+          }}><Icon name="ask" size={18} />Ask Haven</button>}
+          {status.ready ? <button type="button" aria-pressed={quick} disabled={att.busy || !!att.items.length} onClick={() => {
+            setBook(true); setDropHint(false); ref.current?.focus();
+          }}><Icon name="book" size={17} />Quick lookup</button> :
+            <span className="today-ask-label"><Icon name="book" size={19} />Quick lookup</span>}
+        </div>
         <span className="today-ask-hint">
-          <Icon name="lock" size={14} /> {isLockedNow(focus) ? "Profile locked" : `Uses ${whoseRecords(focus)} records`} · On this Mac
+          <Icon name="lock" size={14} /> {quick ? "On this Mac · No records or chat history" :
+            isLockedNow(focus) ? "Profile locked" : `Uses ${whoseRecords(focus)} records · On this Mac`}
         </span>
       </div>
       <textarea
         id="today-ask"
         ref={ref}
         rows={1}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
+        value={quick ? query : text}
+        aria-label={quick ? "Quick lookup" : "Ask Haven"}
+        maxLength={quick ? 4000 : undefined}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={e => {
+          setDropHint(false);
+          if (quick) { typeQuery(e.target.value); setLookup(""); }
+          else setText(e.target.value);
+        }}
         onKeyDown={onKey}
         onPaste={(e) => {
           const files = pastedFiles(e);
           if (files.length) {
             e.preventDefault();
-            if (!status.sample) void att.add(files);
+            if (quick || status.sample) setDropHint(true);
+            else void att.add(files);
           }
         }}
-        placeholder={`Ask about ${who === "you" ? "your" : possessive(who)} results, medicines or symptoms…`}
+        placeholder={quick ? "Look up a health topic, symptom or lab test…" : `Ask about ${who === "you" ? "your" : possessive(who)} results, medicines or symptoms…`}
       />
-      {!status.ready && <p className="soft small">A local model is needed for answers. <a href="#/settings/advanced">Set up Ask Haven</a></p>}
+      {dropHint && <p className="soft small" role="status">This view is text only. No file was added.</p>}
+      {quick ? <>
+        <div className="today-ask-foot">
+          <div className="today-prompts">
+            {!query && ["Sleep better", "Sore throat", "Heartburn", "What is A1c?"].map(topic =>
+              <button type="button" key={topic} onClick={() => { typeQuery(topic); setLookup(topic); }}>{topic}</button>)}
+            {query && <button type="button" onClick={clearLookup}>Clear</button>}
+          </div>
+          <button type="submit" className="send-btn" aria-label="Search health library" disabled={!query.trim()}>
+            <Icon name="search" size={18} />
+          </button>
+        </div>
+        {lookup && <QuickLookup key={lookup} question={lookup} clear={clearLookup} />}
+        {!status.ready && !status.sample && <div className="quick-setup">
+          <span>Want a conversation about your own records?</span>
+          <a href="#/settings/advanced">{installing ? `Downloading model · ${Math.round(download.progress * 100)}%` : "Set up Ask Haven"}</a>
+        </div>}
+      </> : <>
       <AttachmentChips items={att.items} onRemove={att.remove} />
       <div className="today-ask-foot">
         {!status.sample && <AttachButton onFiles={(f) => void att.add(f)} />}
         <div className="today-prompts">
+          {!text && !att.items.length && <>
+            <button type="button" onClick={() => starter("What could be causing this, and when should I get help?\nWhat I’m feeling: ")}>Describe a symptom</button>
+            <button type="button" onClick={() => starter("What should I check with a pharmacist about ")}>Check a medicine</button>
+          </>}
           {!text && !att.items.length && first && status.ready ? <button type="button" onClick={() => askHaven(memberId,
             `Explain the selected ${first.series.title} results in plain words. What should I ask at the next visit?`, readingIds([first]))}>
             Explain {first.series.title}
@@ -159,6 +198,7 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
           <Icon name="send" size={18} strokeWidth={2} />
         </button>
       </div>
+      </>}
     </form>
   );
 }
@@ -315,7 +355,7 @@ function Below({ memberId, series }: { memberId: string; series: LabSeries[] }) 
           </div>
           <div className="first-extras">
             <LabEntry memberId={memberId} label="Type or paste lab results" />
-            {status.ready && <LabLibrary memberId={memberId} labs={series} label="Look up a test" />}
+            <LabLibrary memberId={memberId} labs={series} label="Look up a test" />
             <a className="trend-link" href={href("/add", { member: memberId })}>Connect Apple Health or find portal instructions <Icon name="arrowRight" size={16} /></a>
           </div>
         </section>
@@ -417,7 +457,7 @@ function dedupeByTitle(rs: HealthRecord[]): HealthRecord[] {
 }
 
 function PersonalToday({ memberId }: { memberId: string | null }) {
-  const { focus } = useApp();
+  const { focus, status } = useApp();
   const locked = isLockedNow(focus);
   const results = useResource<LabSeries[]>(
     async (signal) => memberId && !locked ? (await api.labs(memberId, "lab", signal)).map(seriesForDisplay) : [],
@@ -427,6 +467,7 @@ function PersonalToday({ memberId }: { memberId: string | null }) {
   return (
     <>
       <AskBox memberId={memberId} labs={series} />
+      {!status.ready && (series.length > 0 || !memberId) && <div className="quick-tests"><LabLibrary memberId={memberId} labs={series} label="Look up a test" /></div>}
       {results.error && !locked && <ErrorNote message={errorWords(results.error)} onRetry={results.reload} />}
       {memberId && <Below memberId={memberId} series={series} />}
     </>

@@ -412,6 +412,12 @@ export const api = {
   conversation: (id: string, signal?: AbortSignal) =>
     request<ConversationDetail>("GET", `/api/conversations/${enc(id)}`, undefined, { signal }),
   deleteConversation: (id: string) => request<void>("DELETE", `/api/conversations/${enc(id)}`),
+  quickLookup: (content: string, signal?: AbortSignal) =>
+    request<{ emergency: Emergency | null; topics: {
+      title: string; summary: string; source: string; reference_id: string | null;
+      sections: Record<string, string>; question: string | null;
+    }[] }>("POST", "/api/ask/lookup", { content }, { signal }),
+
   screenBeforeWait: (body: Pick<MessageCreate, "content" | "member_id" | "keep_member">, signal?: AbortSignal) =>
     request<{ emergency: Emergency | null; confirm_profile: boolean }>("POST", "/api/ask/screen", body, { signal }),
   /** POST /api/conversations/{id}/messages: the answer stream. */

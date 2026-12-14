@@ -15,6 +15,8 @@ from haven.contracts import (
     QuestionScreen,
     ExplainRequest,
     MessageCreate,
+    LookupQuestion,
+    QuickLookup,
     Reference,
     Suggestion,
     UploadResult,
@@ -102,6 +104,19 @@ async def send_message(conversation_id: str, body: MessageCreate, request: Reque
             v.clear_staged_imports(conversation_id)
 
     return sse_response(with_imports(), vault=v)
+
+
+@router.post("/ask/lookup", response_model=QuickLookup)
+def quick_lookup(body: LookupQuestion, request: Request) -> QuickLookup:
+    """Read general topics. Never open a conversation, profile, attachment or model."""
+    from haven.brain import redflags
+    from haven.knowledge.lookup import lookup
+
+    settings = vault(request).get_settings()
+    alert = redflags.screen(body.content, country=settings.country, emergency_number=settings.emergency_number)
+    if alert:
+        return QuickLookup(emergency=alert)
+    return QuickLookup(topics=lookup(body.content, home=request.app.state.services.home))
 
 
 @router.post("/ask/screen", response_model=QuestionScreen)
