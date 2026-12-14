@@ -63,8 +63,8 @@ function Introduction({ next }: { next: () => void }) {
           <li>
             <Icon name="ask" />
             <div>
-              <strong>Answers with your records in view</strong>
-              <span>MedGemma runs on your Mac. Check answers against the original results.</span>
+              <strong>Check the source</strong>
+              <span>Open the original report from a result or answer.</span>
             </div>
           </li>
         </ul>
@@ -105,7 +105,7 @@ function Agreement({ next, back }: { next: () => void; back?: () => void }) {
       <h1>{status.sample ? "Meet the Rivera family" : "Before we begin"}</h1>
       <p className="welcome-lede">{status.sample
         ? "These records are fictional. Keep personal details out of this window. Changes disappear when the tour ends."
-        : "Please read this. It is short, and it matters."}</p>
+        : "How Haven uses your records and when to seek medical care."}</p>
       <div className="agreement" tabIndex={0} aria-label="The agreement">
         <section>
           <h2>What Haven is</h2>
@@ -134,7 +134,7 @@ function Agreement({ next, back }: { next: () => void; back?: () => void }) {
         <section>
           <h2>Your privacy</h2>
           <p>
-            Your vault and answers stay on this Mac. You can transfer selected readings, scanned pages or a visit report between Haven and your iPhone over your local network. You control downloads, backups and exports. Saved reports and files you share are outside the vault.
+            Your vault and answers stay on this Mac. You can transfer selected readings, scanned pages or a visit report between Haven and your iPhone over your local network. You control downloads, provider connections, backups and exports. Saved reports and files you share are outside the vault.
           </p>
         </section>
       </div>

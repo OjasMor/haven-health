@@ -1,5 +1,6 @@
 // Today brings the selected person's question, lab history and next visit together.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { hasShell } from "../lib/shell";
 import { api } from "../api/client";
 import type { HealthRecord, LabSeries, Overview, Visit } from "../api/types";
 import { FOCUS_ASK_EVENT } from "../app/Frame";
@@ -15,6 +16,7 @@ import { labTitle, medName } from "../lib/labels";
 import { AttachButton, AttachmentChips, droppedFiles, pastedFiles, useChatAttachments, whoseRecords } from "../components/Attach";
 import {
   dayLine,
+  plural,
   firstName,
   flagWords,
   doseLine,
@@ -50,6 +52,15 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
   const [lookup, setLookup] = useState("");
   const [dropHint, setDropHint] = useState(false);
   const quick = book || !status.ready;
+  const draft = quick ? query : text;
+
+  // Keep a pasted question readable in WebKit as well as browsers with field-sizing.
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box || window.CSS?.supports?.("field-sizing", "content")) return;
+    box.style.height = "auto";
+    box.style.height = box.scrollHeight + "px";
+  }, [draft]);
 
   useEffect(() => {
     const on = () => ref.current ? ref.current.focus() : navigate("/ask", { member: memberId });
@@ -133,15 +144,15 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
             <span className="today-ask-label"><Icon name="book" size={19} />Quick lookup</span>}
         </div>
         <span className="today-ask-hint">
-          <Icon name="lock" size={14} /> {quick ? "On this Mac · No records or chat history" :
-            isLockedNow(focus) ? "Profile locked" : `Uses ${whoseRecords(focus)} records · On this Mac`}
+          <Icon name="lock" size={16} /> {quick ? "No records or chat history" :
+            isLockedNow(focus) ? "Profile locked" : `Uses ${whoseRecords(focus)} records`}
         </span>
       </div>
       <textarea
         id="today-ask"
         ref={ref}
         rows={1}
-        value={quick ? query : text}
+        value={draft}
         aria-label={quick ? "Quick lookup" : "Ask Haven"}
         maxLength={quick ? 4000 : undefined}
         autoComplete="off"
@@ -185,14 +196,14 @@ function AskBox({ memberId, labs }: { memberId: string | null; labs: LabSeries[]
         {!status.sample && <AttachButton onFiles={(f) => void att.add(f)} />}
         <div className="today-prompts">
           {!text && !att.items.length && <>
-            <button type="button" onClick={() => starter("What could be causing this, and when should I get help?\nWhat I’m feeling: ")}>Describe a symptom</button>
-            <button type="button" onClick={() => starter("What should I check with a pharmacist about ")}>Check a medicine</button>
+            <button type="button" onClick={() => starter("What could be causing this, and when should I get help?\nWhat I’m feeling: ")}><Icon name="health" size={17} />Describe a symptom</button>
+            <button type="button" onClick={() => starter("What should I check with a pharmacist about ")}><Icon name="medicines" size={17} />Check a medicine</button>
           </>}
           {!text && !att.items.length && first && status.ready ? <button type="button" onClick={() => askHaven(memberId,
             `Explain the selected ${first.series.title} results in plain words. What should I ask at the next visit?`, readingIds([first]))}>
-            Explain {first.series.title}
+            <Icon name="flask" size={17} />Explain {first.series.title}
           </button> : null}
-          {!status.sample && !text && !att.items.length && memberId ? <a href={href("/add", { member: memberId })}>Import a report</a> : null}
+          {!status.sample && !text && !att.items.length && memberId ? <a href={href("/add", { member: memberId })}><Icon name="upload" size={17} />Import a report</a> : null}
         </div>
         <button type="submit" className="send-btn" aria-label="Ask" disabled={(!text.trim() && !att.items.some((x) => x.state === "ready")) || att.busy}>
           <Icon name="send" size={18} strokeWidth={2} />
@@ -380,6 +391,9 @@ function Below({ memberId, series }: { memberId: string; series: LabSeries[] }) 
           ) : (
             <p className="soft">No results yet. Lab reports you add show up here.</p>
           )}
+          {vitals.some(r => r.source === "apple_health") && <a className="trend-link today-patterns" href={href("/health", { member: memberId, kind: "patterns" })}>
+            <Icon name="moon" size={18} />Explore sleep and activity patterns
+          </a>}
         </Section>}
 
         <div className="today-side">
@@ -456,6 +470,29 @@ function dedupeByTitle(rs: HealthRecord[]): HealthRecord[] {
   return rs.filter((r) => (seen.has(r.title) ? false : (seen.add(r.title), true)));
 }
 
+function PortalSummary({ memberId, reload }: { memberId: string; reload: () => void }) {
+  const status = useResource(s => api.portals(memberId, s), [memberId]);
+  const active = status.data?.portals.filter(p => p.connected);
+  const signature = active?.map(p => p.last).join();
+  const last = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (signature && last.current !== undefined && signature !== last.current) reload();
+    last.current = signature;
+  }, [signature, reload]);
+  const automatic = active?.some(p => p.automatic);
+  useEffect(() => {
+    if (!automatic) return;
+    const timer = setInterval(status.reload, 60000);
+    return () => clearInterval(timer);
+  }, [automatic, status.reload]);
+  if (!active?.length) return null;
+  return <div className="portal-summary small">
+    {active.map(p => <span key={p.id}><strong>{p.name}</strong> · {p.error ? "Check connection" : p.last ?
+      `${plural(p.added ?? 0, "new result")} at last check, ${new Date(p.last).toLocaleString()}` : "Checking…"}</span>)}
+    <a className="trend-link" href={href("/add", { member: memberId })}>Manage access</a>
+  </div>;
+}
+
 function PersonalToday({ memberId }: { memberId: string | null }) {
   const { focus, status } = useApp();
   const locked = isLockedNow(focus);
@@ -467,6 +504,7 @@ function PersonalToday({ memberId }: { memberId: string | null }) {
   return (
     <>
       <AskBox memberId={memberId} labs={series} />
+      {hasShell() && !status.sample && memberId && !locked && <PortalSummary key={memberId} memberId={memberId} reload={results.reload} />}
       {!status.ready && (series.length > 0 || !memberId) && <div className="quick-tests"><LabLibrary memberId={memberId} labs={series} label="Look up a test" /></div>}
       {results.error && !locked && <ErrorNote message={errorWords(results.error)} onRetry={results.reload} />}
       {memberId && <Below memberId={memberId} series={series} />}
@@ -497,8 +535,8 @@ export function Today() {
     >
       <section className="today-hero">
         <div>
-          <p className="today-date">{dayLine(d)}</p>
           <h1 className="today-line">{title}</h1>
+          <p className="today-date">{dayLine(d)}</p>
         </div>
 
         {membersLoaded && members.length === 0 ? (

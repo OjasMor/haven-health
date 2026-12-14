@@ -103,8 +103,13 @@ different fields. Exported files are unencrypted. A clinic may need a different 
 
 Import one person at a time and verify who the records belong to. Some structured records
 can be saved immediately. Photos, ambiguous rows and proposed corrections may need your
-review. Haven can miss a second person, a date, a result or a correction. It has no
-continuous portal connection and never needs your hospital password.
+review. Haven can miss a second person, a date, a result or a correction.
+
+**Connect a provider.** The native Mac app has a [read-only provider pilot](docs/provider-access.md).
+It can import supported final lab results and check for new ones every six hours when a
+participating portal grants ongoing access and Haven is running with the profile unlocked.
+No live providers are enabled in this build. The searchable download guides and Apple
+Health export import work without a developer account.
 
 ## On iPhone
 
@@ -146,9 +151,14 @@ Keep a running list of questions, print a visit brief, and record what you heard
 Look up medicine labels locally and ask a pharmacist about possible interactions.
 Never start, stop or change a medicine based on a Haven answer.
 
+## Two ways to explore your own history
+
+- **Health → Changes** compares the latest results since a visit with earlier readings. Open a result for its sources and save a question. The span of earlier values describes your history. It does not set a medical target.
+- **Health → Patterns** pairs the same weekday one week apart to explore steps, sleep and resting pulse from Apple Health. Try four, eight or twelve weeks. Inspect the dates that run counter to a pattern before taking a question to your next visit. The comparison cannot establish cause.
+
 ## Privacy and safety
 
-- **Local processing.** No hosted model or analytics service. Network use includes installation, downloads, links you open and transfers you start. The Mac record service listens on loopback. Phone transfers temporarily open a separate encrypted local connection.
+- **Local processing.** No hosted model or analytics service. Network use includes installation, downloads, links you open, transfers you start and any provider checks you authorize. The Mac record service listens on loopback. Phone transfers temporarily open a separate encrypted local connection.
 - **Encrypted storage.** The standard install uses SQLCipher, encrypted files and a Keychain key. Protect your Mac account, use FileVault and make an encrypted Haven backup. Original downloads, exports, printouts and some temporary files need separate protection.
 - **Shared Mac.** Optional profile passcodes and idle locking hide records in the app. Profiles share one vault and key. A passcode cannot keep out someone with control of your macOS account. See the [security model](docs/security.md).
 - **Limits.** Haven checks for emergency language, verifies some claims about your readings and can withhold unsafe text. It can still miss an emergency or give a convincing wrong answer. Read the [safety notes](docs/safety.md), [test results and failures](docs/brain-eval.md) and [reference sources](docs/sources.md). The tests use fictional cases and do not establish clinical accuracy.

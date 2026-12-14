@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { api, previewUrl } from "../api/client";
 import type { FileRef, HealthRecord, Import, RecordPatch } from "../api/types";
 import { useApp } from "../app/state";
+import { Portals } from "../components/Portals";
 import { LabEntry } from "../components/LabEntry";
 import { AppleHealthStep } from "../components/AppleHealthArt";
 import { Avatar } from "../components/Avatar";
@@ -864,7 +865,7 @@ export function DropZone({
         </span>
         <p className="dropzone-title">{over ? "Let go to add" : "Drop a report or export here"}</p>
         <p className="dropzone-sub">
-          Add PDFs, photos, lab spreadsheets, HL7 reports, portal downloads or Apple Health exports.
+          PDFs, photos, lab spreadsheets, HL7 reports, patient portal downloads and Apple Health exports.
           {hasShell() ? " You can also add folders and ZIP files." : " ZIP files work here too. Use the Mac app for folders and imaging CDs."}
         </p>
         <Button variant="primary" onClick={choose} busy={busy}>
@@ -876,7 +877,7 @@ export function DropZone({
         <div className="dropzone-who">
           <label htmlFor="drop-who">These records are for</label>
           <Select id="drop-who" value={memberId ?? ""} onChange={(e) => setMemberId(e.target.value || null)}>
-            <option value="">Let Haven work it out from the file</option>
+            <option value="">Match the name in the file</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
@@ -924,6 +925,11 @@ function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => vo
               <pre tabIndex={0} aria-label="CSV example">{"Test,Result,Units,Date,Range,Flag,Lab\nFerritin,38,ng/mL,2026-01-04,15-150,N,Example Lab"}</pre>
             </div>
           )}
+          {guide.id === "apple-health" && <div className="portal-guide">
+            <h3>Get records from a hospital or clinic</h3>
+            <p>On your iPhone, open Health → Summary → your picture → Health Records. Choose Get Started or Add Account. Find your clinic, tap Connect Account and sign in with your provider.</p>
+            <p>Apple Health can receive new records automatically. Check that your results have arrived before exporting. Repeat the export to update Haven.</p>
+          </div>}
           <ol className={`guide-steps${guide.illustrated ? " is-illustrated" : ""}`}>
             {guide.steps.map((s, i) => (
               <li key={i}>
@@ -960,10 +966,18 @@ function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => vo
 
 export function SourceGuides({ compact }: { compact?: boolean }) {
   const [open, setOpen] = useState<Guide | null>(null);
-  const list = compact ? GUIDES.filter((g) => ["apple-health", "mychart", "quest", "paper"].includes(g.id)) : GUIDES;
+  const [search, filter] = useState("");
+  const list = compact ? GUIDES.filter((g) => ["apple-health", "mychart", "quest", "paper"].includes(g.id)) : GUIDES.filter(g =>
+    [g.title, g.short, g.id, g.id === "mychart" ? "Epic" : "", g.id === "oracle" ? "Cerner" : ""]
+      .join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <section className="guides" aria-label="Where to find your records">
-      <h2 className="group-title">{compact ? "Where to find your records" : "How to get your records"}</h2>
+      <div className="guide-search">
+        <h2 className="group-title">{compact ? "Where to find your records" : "How to get your records"}</h2>
+        {!compact && <TextInput type="search" id="guide-search" aria-label="Find a portal or file type"
+          placeholder="Search for MyChart, Quest, PDF…" value={search} onChange={e => filter(e.target.value)} />}
+      </div>
+      {!list.length && <p role="status">No matching guide. Look for Download or Export in your patient portal, or ask your clinic for a PDF or FHIR file.</p>}
       <ul className={`guide-tiles${compact ? " is-compact" : ""}`}>
         {list.map((g) => (
           <li key={g.id}>
@@ -2138,7 +2152,7 @@ function WaitingFiles({ memberId }: { memberId: string | null }) {
       <div className="waiting-actions">
         <label htmlFor="waiting-who">For</label>
         <Select id="waiting-who" value={who} onChange={(e) => setWho(e.target.value)}>
-          <option value="">Let Haven work it out from the file</option>
+          <option value="">Match the name in the file</option>
           {members.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}
@@ -2219,15 +2233,30 @@ function LocalConnections({ memberId }: { memberId: string | null }) {
 }
 
 function AddRecordPage({ initial }: { initial: string | null }) {
-  const { members } = useApp();
+  const { members, status } = useApp();
   const [memberId, setMemberId] = useState<string | null>(initial);
+  const person = members.find(m => m.id === memberId) ?? (!memberId && members.length === 1 ? members[0] : undefined);
+  const [guide, openGuide] = useState<Guide | null>(null);
   return (
     <div className="page add-record">
       <PageHeader title="Add a record" actions={members.length ? <LabEntry memberId={memberId} label="Type or paste lab results" /> : null}>
-        Bring in a file or enter results by hand. Haven reads them on this Mac.
+        Files are read on this Mac. Add records for one person at a time.
       </PageHeader>
       <WaitingFiles memberId={memberId} />
       <DropZone memberId={initial} onMemberChange={setMemberId} />
+      <div className="record-paths">
+        <button className="trend-link" onClick={() => document.getElementById("guide-search")?.focus()}>
+          <Icon name="portal" size={17} />Find my portal’s download guide
+        </button>
+        <button className="trend-link" onClick={() => openGuide(GUIDES.find(g => g.id === "apple-health")!)}>
+          <Icon name="apple" size={17} />Get clinic records through Apple Health
+        </button>
+      </div>
+      {guide && <GuideSheet guide={guide} onClose={() => openGuide(null)} />}
+      {!person && members.length > 1 && !status.sample && hasShell() &&
+        <p className="soft small">Select a person above to see available connections.</p>}
+      {person && (!person.locked || person.unlocked) && !status.sample && hasShell() &&
+        <Portals key={person.id} member={person} />}
       <LocalConnections memberId={memberId} />
       <ImportList defaultMember={memberId} />
       <QuickAddRow memberId={memberId} />

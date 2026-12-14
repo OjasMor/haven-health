@@ -194,7 +194,7 @@ export function MemberForm({
           </Field>
         ) : null}
         {member ? (
-          <Field label="Anything Haven should keep in mind" hint="For example: hard of hearing, prefers morning appointments.">
+          <Field label="Anything Haven should keep in mind" hint="Goals, family history or preferences. Haven can use these notes in answers about this person.">
             {(id, d) => <TextArea id={id} aria-describedby={d} rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />}
           </Field>
         ) : null}
@@ -415,7 +415,8 @@ function PersonCard({ m }: { m: Member }) {
   const flagged = [...latest.values()].filter((r) => isDiscuss(r.flag)).length;
   return (
     <a className="person-card" href={`#/family/${m.id}`}>
-      <Avatar member={m} size={64} />
+      <Avatar member={m} size={54} />
+      <Icon name="chevronRight" size={19} className="person-open" />
       <span className="person-card-name">{m.name}</span>
       <span className="soft small">{[relationLabel(m.relation), ageLabel(m.birth_date)].filter(Boolean).join(", ")}</span>
       <span className="person-card-facts">
@@ -608,7 +609,7 @@ function FamilyList() {
           ) : undefined
         }
       >
-        A profile for everyone you care for. Open one to see their conditions, medicines, allergies and vaccines.
+        Choose a profile to see medicines, allergies, conditions and vaccines.
       </PageHeader>
       {members.length === 0 ? (
         <EmptyState icon="family" title="Start with you" action={<Button variant="primary" onClick={() => setAdding(true)}>Add yourself</Button>}>
@@ -620,7 +621,7 @@ function FamilyList() {
             <PersonCard key={m.id} m={m} />
           ))}
           <button type="button" className="person-card person-add" onClick={() => setAdding(true)}>
-            <span className="avatar avatar-add-circle" style={{ width: 64, height: 64 }}>
+            <span className="avatar avatar-add-circle" style={{ width: 54, height: 54 }}>
               <Icon name="plus" size={24} />
             </span>
             <span className="person-card-name">Add someone</span>

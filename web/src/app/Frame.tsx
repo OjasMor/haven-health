@@ -145,8 +145,8 @@ function ExtrasCard() {
     void refreshModels();
   };
   return (
-    <section className="sidebar-extras" aria-label="Optional extras">
-      <p className="sidebar-extras-title">Optional models</p>
+    <details className="sidebar-extras">
+      <summary><Icon name="download" size={17} />Optional models<Icon name="chevronDown" size={16} /></summary>
       {list.map((m) => (
         <p key={m.id} className="sidebar-extras-line">
           {extraName(m)}, {sizeWords(m.size_gb)}. Optional.
@@ -160,7 +160,7 @@ function ExtrasCard() {
           Not now
         </button>
       </div>
-    </section>
+    </details>
   );
 }
 
@@ -280,7 +280,7 @@ export function Frame({ section, children }: { section: string; children: ReactN
         <nav ref={links} className="nav" aria-label="Sections">
           {status.sample && <a className={`nav-item${section === "sample" ? " on" : ""}`} href="#/sample"
             aria-current={section === "sample" ? "page" : undefined}>
-            <Icon name="leaf" size={18} /><span>Tour</span>
+            <Icon name="leaf" size={20} /><span>Tour</span>
           </a>}
           {SECTIONS.map((s, i) => (
             <a
@@ -289,19 +289,19 @@ export function Frame({ section, children }: { section: string; children: ReactN
               className={`nav-item${section === s.path ? " on" : ""}`}
               aria-current={section === s.path ? "page" : undefined}
             >
-              <Icon name={s.icon} size={18} />
+              <Icon name={s.icon} size={21} />
               <span>{s.label}</span>
               <kbd className="nav-kbd" aria-hidden="true">⌘{i + 1}</kbd>
             </a>
           ))}
         </nav>
-        <div className="sidebar-spacer" />
+        <div className="sidebar-spacer" aria-hidden="true" />
         {!status.sample && <>
         <DownloadMini />
         <ExtrasCard />
         <AddMenu on={section === "add"} />
         <a href="#/settings" aria-label="Settings" className={`nav-item${section === "settings" ? " on" : ""}`} aria-current={section === "settings" ? "page" : undefined}>
-          <Icon name="settings" size={18} />
+          <Icon name="settings" size={21} />
           <span>Settings</span>
         </a>
         </>}
@@ -312,7 +312,7 @@ export function Frame({ section, children }: { section: string; children: ReactN
         ) : status.sample ? null : (
         <a href="#/settings/privacy" className="privacy-badge" title="Records and answers are processed here. See privacy settings.">
           <Icon name={status.vault.encrypted ? "lock" : "info"} size={13} strokeWidth={1.8} />
-          {!status.vault.encrypted ? "Unencrypted vault" : status.vault.key_store === "file" ? "Local key file" : "Private · On device"}
+          {!status.vault.encrypted ? "Unencrypted vault" : status.vault.key_store === "file" ? "Local key file" : "Private on this Mac"}
         </a>)}
       </aside>
       <main className="main" id="main" tabIndex={-1}>

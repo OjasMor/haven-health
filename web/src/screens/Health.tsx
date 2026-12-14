@@ -15,6 +15,8 @@ import { LabEntry } from "../components/LabEntry";
 import { LabHistory } from "../components/LabHistory";
 import { LabLibrary } from "../components/LabLibrary";
 import { ReadingGuide } from "../components/ReadingGuide";
+import { Changes } from "../components/Changes";
+import { Patterns } from "../components/Patterns";
 import { LabReview, QuestionForVisit } from "../components/LabReview";
 import { FlagMark } from "../components/FlagMark";
 import { ReadReportButton } from "../components/DocumentViewer";
@@ -103,7 +105,9 @@ function HealthList({ route }: { route: Route }) {
   const { members, memberById, refreshMembers, openQuickAdd } = useApp();
   const [memberId, setMember] = useMemberParam(route);
   const history = route.query.get("kind") === "history";
-  const kind: Kind = route.query.get("kind") === "vital" ? "vital" : "lab";
+  const changes = route.query.get("kind") === "changes";
+  const patterns = route.query.get("kind") === "patterns";
+  const kind: Kind = route.query.get("kind") === "vital" || patterns ? "vital" : "lab";
   const member = memberById(memberId);
   const res = useResource<LabSeries[]>(
     async (s) => (memberId ? (await api.labs(memberId, kind, s)).map(seriesForDisplay) : []),
@@ -112,7 +116,7 @@ function HealthList({ route }: { route: Route }) {
   const groups = useMemo(() => groupSeries(res.data ?? []), [res.data]);
   const name = member ? (member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)) : "";
 
-  const setKind = (k: Kind | "history") => navigate("/health", { member: memberId, kind: k }, true);
+  const setKind = (k: Kind | "history" | "patterns" | "changes") => navigate("/health", { member: memberId, kind: k }, true);
   // No lab results but some measurements, and no tab asked for: open on Trends (QA).
   const askedKind = route.query.get("kind");
   useEffect(() => {
@@ -127,10 +131,10 @@ function HealthList({ route }: { route: Route }) {
   return (
     <div className="page">
       <PageHeader
-        title={history ? "Lab history" : kind === "lab" ? "Lab review" : "Health trends"}
+        title={changes ? "What changed?" : patterns ? "Personal patterns" : history ? "Lab history" : kind === "lab" ? "Lab review" : "Health trends"}
         actions={
           <>
-            {kind === "lab" ? <>
+            {patterns || changes ? null : kind === "lab" ? <>
               <LabLibrary memberId={memberId} labs={res.data ?? []} />
               {member && !isLockedNow(member) && <LabEntry memberId={memberId} />}
             </> :
@@ -141,17 +145,19 @@ function HealthList({ route }: { route: Route }) {
           </>
         }
       >
-        {history ? "Choose readings across dates to see their sources or prepare a report." : kind === "lab" ? "Compare reports and bring your questions to the next visit." : "Measurements over time, from Apple Health and visits."}
+        {changes ? "Review results since a visit or choose a time period." : patterns ? "Compare daily readings from Apple Health. See where the pattern breaks." : history ? "Select readings to compare dates or prepare a report." : kind === "lab" ? "Compare results and check the original reports." : "Measurements from Apple Health and visits."}
       </PageHeader>
       <div className="toolbar">
         <Segmented
           label="Show"
-          value={history ? "history" : kind}
+          value={changes ? "changes" : patterns ? "patterns" : history ? "history" : kind}
           onChange={setKind}
           options={[
             { value: "lab", label: "Results" },
             { value: "history", label: "History" },
+            { value: "changes", label: "Changes" },
             { value: "vital", label: "Measurements" },
+            { value: "patterns", label: "Patterns" },
           ]}
         />
       </div>
@@ -163,6 +169,10 @@ function HealthList({ route }: { route: Route }) {
         <Loading>Opening {name === "you" ? "your" : possessive(name)} {kind === "lab" ? "results" : "trends"}…</Loading>
       ) : res.error ? (
         <ErrorNote message={errorWords(res.error)} onRetry={res.reload} />
+      ) : patterns ? (
+        <Patterns key={memberId} memberId={memberId} list={res.data ?? []} />
+      ) : changes ? (
+        <Changes key={memberId} list={res.data ?? []} memberId={memberId} />
       ) : (res.data ?? []).length === 0 ? (
         <EmptyState
           icon={kind === "lab" ? "flask" : "trend"}

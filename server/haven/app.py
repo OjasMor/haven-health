@@ -336,9 +336,11 @@ def create_app(
     async def lifespan(app: FastAPI):
         if services.imports is not None:
             await services.imports.start()  # resume queued imports (raises loudly if broken)
+        if app.state.connections:
+            app.state.connections.start()
         yield
         # Stop producers first, then the store they write to.
-        closable = [services.imports, services.models, *services.specialists, services.vault]
+        closable = [app.state.connections, services.imports, services.models, *services.specialists, services.vault]
         for svc in closable:
             if svc is not None and hasattr(svc, "aclose"):
                 try:
@@ -356,6 +358,10 @@ def create_app(
     )
     services.shell_secret = shell_secret or os.environ.get(config.ENV_SHELL_SECRET) or None
     app.state.services = services
+    app.state.connections = None
+    if not sample and services.shell_secret and getattr(services.vault, "encrypted", False):
+        from haven.portal import Connections
+        app.state.connections = Connections(services.vault, home / "providers.json")
     _install_error_handlers(app)
     for router in ROUTERS:
         app.include_router(router)

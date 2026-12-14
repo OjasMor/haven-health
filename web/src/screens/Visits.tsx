@@ -206,7 +206,7 @@ function VisitList({ route }: { route: Route }) {
           </Button>
         }
       >
-        A one-page brief for the doctor with what matters from the records and your questions. Print it, or save it as a PDF.
+        Bring your questions and results to your visit in a one-page PDF.
       </PageHeader>
       {res.loading && !res.data ? (
         <Loading>Opening visits…</Loading>
@@ -232,7 +232,7 @@ function VisitList({ route }: { route: Route }) {
           </section>
           {past.length ? (
             <section className="visit-section">
-              <h2 className="group-title">Before</h2>
+              <h2 className="group-title">Past visits</h2>
               <ul className="visit-list">
                 {past.map((v) => (
                   <VisitRow key={v.id} v={v} />

@@ -17,18 +17,18 @@
 }
 
 .btn-sm {
-  height: 30px;
+  min-height: 33px;
   padding: 0 11px;
   font-size: 13px;
   gap: 6px;
 }
 .btn-md {
-  height: 38px;
+  min-height: 40px;
   padding: 0 16px;
   font-size: 14.5px;
 }
 .btn-lg {
-  height: 46px;
+  min-height: 46px;
   padding: 0 24px;
   font-size: 15.5px;
   border-radius: 12px;
@@ -470,24 +470,27 @@
 /* ---------------------------------------------------------------- page header */
 
 .page-head {
-  margin: 8px 0 24px;
+  margin: 2px 0 24px;
 }
 
+.page-head-text { min-width: 0; }
 .page-head-row {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
 }
 
 .page-head h1 {
-  font-size: var(--text-xl);
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-size: clamp(28px, 2.7vw, 34px);
+  font-weight: 670;
+  letter-spacing: -.035em;
 }
 
 .page-head-sub {
-  margin-top: 8px;
+  margin-top: 6px;
+  font-size: 14.5px;
+  text-wrap: pretty;
   max-width: 620px;
   color: var(--ink-soft);
 }
@@ -550,9 +553,8 @@
   flex: none;
   border-radius: var(--radius-round);
   color: var(--ink);
-  font-family: var(--font-display);
-  font-variation-settings: "SOFT" 100, "WONK" 0;
-  font-weight: 520;
+  font-weight: 620;
+  letter-spacing: -.025em;
   line-height: 1;
   overflow: visible;
   user-select: none;
@@ -566,7 +568,7 @@
 }
 
 .avatar-ring {
-  box-shadow: 0 0 0 3px var(--ivory), 0 0 0 5px var(--forest);
+  box-shadow: 0 0 0 2px var(--ivory), 0 0 0 4px var(--forest);
 }
 
 .avatar-lock {
@@ -642,6 +644,7 @@
 /* who switcher */
 
 .who {
+  max-width: 100%;
   position: relative;
 }
 
@@ -649,7 +652,9 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 38px;
+  min-height: 40px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 12px 0 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -836,13 +841,14 @@
 }
 
 .chart-grid {
-  stroke: color-mix(in srgb, var(--line) 80%, transparent);
+  stroke: var(--line);
+  stroke-dasharray: 3 3;
   stroke-width: 1;
 }
 
 .chart-tick {
   fill: var(--ink-soft);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -859,7 +865,7 @@
 .chart-line {
   fill: none;
   stroke: var(--forest);
-  stroke-width: 2;
+  stroke-width: 2.5;
   stroke-linejoin: round;
   stroke-linecap: round;
 }

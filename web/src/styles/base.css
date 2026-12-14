@@ -26,12 +26,12 @@ h1,
 h2,
 h3,
 h4 {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-weight: 630;
   line-height: var(--leading-tight);
   margin: 0;
-  font-variation-settings: "SOFT" 100, "WONK" 0;
-  letter-spacing: -0.005em;
+  letter-spacing: -0.026em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 p {
@@ -55,6 +55,12 @@ textarea {
 button {
   cursor: pointer;
 }
+button, a, summary, input, select, textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--forest); }
+button:enabled:active:not([aria-pressed]), .btn[href]:active { filter: brightness(.94); }
+:is(button, a, summary) svg { flex-shrink: 0; }
 
 button:disabled {
   cursor: default;

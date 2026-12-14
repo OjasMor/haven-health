@@ -13,10 +13,10 @@ import { ComparisonVisit } from "../components/AnswerEvidence";
 import { Avatar, FamilyGlyph, WhoSwitcher } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
 import { Button, IconButton, Notice, Working } from "../components/ui";
-import { firstName, whenShort } from "../lib/format";
+import { firstName, whenShort, isLockedNow } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
 import { askHaven, COMPARE_READINGS, href, navigate, type Route } from "../lib/router";
-import { UnlockCard } from "./Family";
+import { MemberDialog, UnlockCard } from "./Family";
 import { GettingReady } from "../components/GettingReady";
 
 interface Turn {
@@ -123,6 +123,11 @@ function ConversationList({
   onNew: () => void;
 }) {
   const { memberById } = useApp();
+  const [filter, setFilter] = useState("");
+  const term = filter.trim().toLocaleLowerCase();
+  const matches = conversations?.filter(c => !term ||
+    (c.title || "New conversation").toLocaleLowerCase().includes(term) ||
+    memberById(c.member_id)?.name.toLocaleLowerCase().includes(term));
   return (
     <nav className="conv-list" aria-label="Conversations">
       <Button
@@ -130,6 +135,7 @@ function ConversationList({
         icon="plus"
         className="conv-new"
         onClick={() => {
+          setFilter("");
           onNew();
           onPick();
           setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASK_EVENT)), 30);
@@ -137,11 +143,17 @@ function ConversationList({
       >
         New conversation
       </Button>
-      {conversations === undefined ? null : conversations.length === 0 ? (
-        <p className="soft small conv-empty">Your conversations will be kept here, on this Mac.</p>
+      {!!conversations?.length && <label className="conversation-search">
+        <Icon name="search" size={18} />
+        <input type="search" autoComplete="off" spellCheck={false} placeholder="Find a chat"
+          aria-label="Search by chat title or person" value={filter} onChange={e => setFilter(e.target.value)} />
+        {filter && <IconButton icon="close" size={15} label="Clear chat search" onClick={() => setFilter("")} />}
+      </label>}
+      {!matches ? null : matches.length === 0 ? (
+        <p className="soft small conv-empty" role="status">{conversations?.length ? "No matching chats. Try a title or a name." : "Chats you start will appear here."}</p>
       ) : (
         <ul>
-          {conversations.map((c) => {
+          {matches.map((c) => {
             const m = memberById(c.member_id);
             return (
               <li key={c.id} className={c.id === activeId ? "on" : ""}>
@@ -286,9 +298,8 @@ function ChartSuggestions({ memberId }: { memberId: string | null }) {
     .sort((a, b) => b.points.length - a.points.length).slice(0, 4);
   return <div className="ask-empty">
     <h2>{choices.length ? "Explore your results" : "What would you like to look up?"}</h2>
-    <a className="trend-link" href={href("/today", { member: memberId })}><Icon name="book" size={16} /> Quick lookup · Browse health topics without saving a chat</a>
     <p className="soft">{!memberId ? "Choose someone above to compare their tests." :
-      "See the numbers and the range on each date. Each reading opens its source."}</p>
+      (choices.length ? "Pick a test to compare dates, ranges and original reports." : "Try a topic in the health library or choose readings in Health.")}</p>
     {memberId && <ul className="suggestions">
       {choices.map(s => <li key={s.key}>
         <button type="button" onClick={() => askHaven(memberId, COMPARE_READINGS, s.points.slice(-8).map(p => p.record_id!))}>
@@ -296,8 +307,33 @@ function ChartSuggestions({ memberId }: { memberId: string | null }) {
         </button>
       </li>)}
     </ul>}
-    <a className="trend-link" href={href("/health", { member: memberId, kind: "history" })}>Choose readings in Health <Icon name="arrowRight" size={16} /></a>
+    <div className="ask-shortcuts">
+      {memberId && <PersonalLinks memberId={memberId} />}
+      <a className="trend-link" href={href("/health", { member: memberId, kind: "history" })}><Icon name="flask" size={18} />Choose readings in Health</a>
+      <a className="trend-link" href={href("/today", { member: memberId })}><Icon name="book" size={18} />Quick lookup</a>
+    </div>
   </div>;
+}
+
+function ProfileContext({ member }: { member: Member }) {
+  const [open, setOpen] = useState(false);
+  const { refreshMembers } = useApp();
+  return <>
+    <Button size="sm" variant="quiet" icon="person" onClick={() => setOpen(true)}>Profile</Button>
+    {open && <MemberDialog member={member} open onClose={() => setOpen(false)}
+      onSaved={async () => { await refreshMembers(); setOpen(false); }} />}
+  </>;
+}
+
+function PersonalLinks({ memberId }: { memberId: string }) {
+  return <>
+    <a className="trend-link" href={href("/health", { member: memberId, kind: "changes" })}>
+      <Icon name="trend" size={18} />What’s changed since a visit?
+    </a>
+    <a className="trend-link" href={href("/health", { member: memberId, kind: "patterns" })}>
+    <Icon name="moon" size={18} />Compare sleep, steps and resting heart rate
+    </a>
+  </>;
 }
 
 function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: string) => void }) {
@@ -309,13 +345,16 @@ function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: str
     { text: "What should I ask at my next check-up?", kind: "general" },
     { text: "Is this cough something to worry about?", kind: "general" },
   ];
-  const list = sug.data?.length ? sug.data : fallback;
+  const suggestions = sug.data ?? [];
+  const list = suggestions.length >= 3 ? suggestions : [
+    ...suggestions, ...fallback.filter(s => !suggestions.some(q => q.text === s.text)),
+  ].slice(0, 3);
   const who = m ? (m.relation?.toLowerCase() === "me" ? "you" : firstName(m.name)) : "your family";
   return (
     <div className="ask-empty">
-      <h2>What would you like to understand?</h2>
+      <h2>What’s on your mind?</h2>
       <p className="soft">
-        Ask a health question for {who}, even without records. When records help, you can open the sources behind the answer.
+        Ask about {who === "you" ? "your health" : who} or start with a question below. You can check any records Haven uses.
       </p>
       <ul className="suggestions">
         {list.slice(0, 4).map((s, i) => (
@@ -325,11 +364,12 @@ function EmptyAsk({ memberId, onAsk }: { memberId: string | null; onAsk: (q: str
               onClick={() => (s.kind === "visit" && /^prepare/i.test(s.text) ? navigate("/visits", { member: s.member_id ?? memberId }) : onAsk(s.text))}
             >
               <Icon name={SUGGEST_ICON[s.kind] ?? "ask"} size={17} />
-              <span>{s.text}</span>
+              <span>{s.text}</span><Icon name="chevronRight" size={16} />
             </button>
           </li>
         ))}
       </ul>
+      {memberId && <div className="ask-shortcuts"><PersonalLinks memberId={memberId} /></div>}
     </div>
   );
 }
@@ -441,7 +481,8 @@ export function Ask({ route }: { route: Route }) {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
-  const att = useChatAttachments(memberById(memberId));
+  const profile = memberById(memberId);
+  const att = useChatAttachments(profile);
   const [dragging, setDragging] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const convs = useResource<Conversation[]>(() => api.conversations(), []);
@@ -813,6 +854,7 @@ export function Ask({ route }: { route: Route }) {
           <h1 className="sr-only">Ask Haven</h1>
           <WhoSwitcher members={members} value={memberId} onChange={setMemberId} allowFamily />
           <div className="ask-head-actions">
+            {!status.sample && profile && !isLockedNow(profile) && <ProfileContext key={profile.id} member={profile} />}
             {turns.length ? (
               // Only when the list (with its "New conversation" button) is tucked away.
               <Button size="sm" variant="quiet" icon="plus" className="ask-new-narrow" onClick={newConversation}>

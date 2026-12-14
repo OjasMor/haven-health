@@ -232,7 +232,21 @@ export const fileUrl = (id: string) => `${root}/api/files/${enc(id)}`;
 export const previewUrl = (id: string) => `${root}/api/files/${enc(id)}/preview`;
 export const briefHtmlUrl = (visitId: string) => `${root}/api/visits/${enc(visitId)}/brief.html`;
 
+export type PortalAction = "start" | "confirm" | "cancel" | "sync" | "disconnect";
+export type PortalConnection = {
+  id: string; name: string; host: string | null; offline: boolean;
+  automatic: boolean; connected: boolean; busy: boolean; last: string | null;
+  pending: string | null; identity: { name: string; birth: string | null } | null;
+  can_refresh: boolean; added: number | null; skipped: number | null; error: string | null;
+};
+export type PortalStatus = { portals: PortalConnection[]; invalid: boolean };
+
 export const api = {
+  portals: (member: string, signal: AbortSignal) =>
+    request<PortalStatus>("GET", "/api/portals/" + enc(member), undefined, { signal }),
+  portalAction: (member: string, p: PortalConnection, action: PortalAction, background = false) =>
+    request<PortalStatus>("POST", "/api/portals/" + enc(member) + "/" + enc(p.id),
+      { action, background, nonce: p.pending }),
   // app
   status: (signal?: AbortSignal) => request<Status>("GET", "/api/status", undefined, { signal }),
   consent: (accepted: boolean) => request<ConsentResponse>("POST", "/api/consent", { accepted }),

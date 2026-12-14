@@ -1,4 +1,5 @@
 """Run the built UI and real API on a disposable synthetic family vault. See make test-review."""
+import json
 import os
 import secrets
 import subprocess
@@ -53,6 +54,48 @@ def main():
         app = create_app(vault.home, token=secrets.token_urlsafe(32), vault=vault,
                          model_manager=FakeModelManager(), specialists=[])
         run_ui(app, "review.mjs")
+    provider_review()
+
+
+def provider_review():
+    """All provider traffic is replaced at the network boundary, never in the UI."""
+    from unittest.mock import patch
+    from haven import portal
+    from haven.contracts import MemberCreate
+
+    async def authorize(p, background, check):
+        check()
+        assert background
+        return {"access_token": "access", "refresh_token": "refresh", "patient": "demo1"}
+
+    async def fake(req, **kwargs):
+        assert req.url.host == "river.example.org"
+        if req.method == "POST":
+            return {"token_type": "Bearer", "access_token": "renewed"}
+        if req.url.path.endswith("/Patient/demo1"):
+            return {"resourceType": "Patient", "id": "demo1", "birthDate": "1986-04-12",
+                    "name": [{"text": "Elena Rivera"}]}
+        assert req.url.path.endswith("/Observation")
+        return {"resourceType": "Bundle", "type": "searchset", "entry": [{"resource": {
+            "resourceType": "Observation", "id": "lab1", "status": "final",
+            "category": [{"coding": [{"code": "laboratory"}]}],
+            "subject": {"reference": "Patient/demo1"}, "effectiveDateTime": "2026-07-01",
+            "code": {"text": "Ferritin"}, "valueQuantity": {"value": 39, "unit": "ng/mL"},
+        }}]}
+
+    with temp_vault(encrypted=True) as v, patch.object(portal, "authorize", authorize), \
+            patch.object(portal, "request", fake):
+        os.environ["HAVEN_HOME"] = str(v.home)
+        accept_consent(v)
+        v.set_meta("onboarding_done", "1")
+        v.create_member(MemberCreate(name="Elena Rivera", birth_date="1986-04-12"))
+        host = "https://river.example.org"
+        (v.home / "providers.json").write_text(json.dumps([
+            dict(id="river", name="River Clinic · Test portal", client_id="public", offline=True,
+                 fhir=host + "/fhir", authorize=host + "/authorize", token=host + "/token")]))
+        app = create_app(v.home, vault=v, model_manager=FakeModelManager(),
+                         shell_secret=secrets.token_urlsafe(), specialists=[])
+        run_ui(app, "portals.mjs")
 
 
 if __name__ == "__main__":

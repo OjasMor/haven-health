@@ -55,6 +55,8 @@ def backup_filename(passphrase: bool = True) -> str:
 
 def _rows(vault: SqliteVault, table: str) -> Iterator[bytes]:
     for row in vault._dump_table(table):
+        if table == "meta" and row["key"].startswith("portal:"):
+            continue  # portable backups must never grant access to an account
         yield json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
 
 
@@ -210,7 +212,8 @@ def _restore(vault: SqliteVault, zf: zipfile.ZipFile) -> dict[str, int]:
                 for table in TABLES:
                     n = 0
                     for row in (files if table == "files" else _read_jsonl(zf, f"db/{table}.jsonl")):
-                        if table == "meta" and row.get("key") in SKIP_META:
+                        if table == "meta" and (row.get("key") in SKIP_META or
+                                                str(row.get("key", "")).startswith("portal:")):
                             continue
                         cols = [c for c in row if c in columns[table]]
                         if not cols:

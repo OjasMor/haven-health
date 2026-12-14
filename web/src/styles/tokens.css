@@ -7,44 +7,49 @@
 :root {
   color-scheme: light dark;
 
-  /* Tide greens signal actions, amber marks a result for discussion.
-     Colour always has a text equivalent. */
-  --ivory: light-dark(#fbfcfa, #121d20);
-  --surface: light-dark(#ffffff, #1b292d);
-  --oat: light-dark(#eff5f3, #172427);
-  --line: light-dark(#d8e3e0, #36494d);
-  --ink: light-dark(#152e31, #eef6f4);
-  --ink-soft: light-dark(#53686a, #aabbba);
-  --ink-quiet: light-dark(#435f61, #b4c6c4);
-  --forest: light-dark(#006b64, #81dbca);
+  /* Calm neutrals keep the most important colour for the reading itself.
+     The night harbour is the same navigation landmark in either appearance. */
+  --rail: light-dark(#113746, #0d242f);
+  --rail-text: #e2edf2;
+  --rail-muted: #accbd4;
+  --rail-current: #cdf5e9;
+  --rail-active: #103f41;
+  --ivory: light-dark(#f5f8fa, #111d26);
+  --surface: light-dark(#ffffff, #1a2a35);
+  --oat: light-dark(#eaf1f4, #233644);
+  --line: light-dark(#d8e3e9, #364c59);
+  --ink: light-dark(#172f42, #edf5fb);
+  --ink-soft: light-dark(#52697b, #b0c4d3);
+  --ink-quiet: light-dark(#405d70, #c3d4de);
+  --forest: light-dark(#006e68, #80e1cf);
   --on-forest: light-dark(#ffffff, #10282a);
-  --forest-hover: light-dark(#004f4c, #a1eddf);
-  --sage: light-dark(#dff3eb, #21403d);
-  --clay: light-dark(#dc8956, #ffb986);
-  --in-range: light-dark(#248069, #73c8ae);
-  --in-range-ink: light-dark(#116652, #92d9c2);
-  --discuss: light-dark(#b16c23, #eab075);
-  --discuss-ink: light-dark(#914e10, #f0b879);
-  --discuss-wash: light-dark(#fff1dc, #413126);
+  --forest-hover: light-dark(#005550, #a1eddf);
+  --sage: light-dark(#d9f4ee, #1d4545);
+  --clay: light-dark(#df8042, #ffbd80);
+  --in-range: light-dark(#1c8269, #74d4b9);
+  --in-range-ink: light-dark(#106652, #92e1cb);
+  --discuss: light-dark(#bb681b, #ffb866);
+  --discuss-ink: light-dark(#934b08, #ffc17e);
+  --discuss-wash: light-dark(#fff2df, #433328);
   --urgent: light-dark(#b44032, #ec8b77);
   --urgent-ink: light-dark(#a0352a, #ffa792);
   --on-urgent: light-dark(#ffffff, #231c19);
   --urgent-wash: light-dark(#fce8e4, #432824);
-  --scrim: light-dark(rgb(15 43 44 / 0.28), rgb(0 0 0 / 0.5));
+  --scrim: light-dark(rgb(9 35 51 / 0.32), rgb(0 0 0 / 0.5));
   --chart-2: light-dark(#a6532d, #f79869);
 
   /* family avatars: sage, clay, oat and forest tints (names match config.AVATAR_COLORS);
      initials are drawn in --ink on all of them */
-  --avatar-sage: light-dark(#d3e0ce, #3a4a40);
-  --avatar-clay: light-dark(#ecd2c3, #4d3b32);
-  --avatar-oat: light-dark(#e6ddcb, #403d34);
-  --avatar-forest: light-dark(#bfd1c6, #34473d);
-  --avatar-sage-deep: light-dark(#b2c8aa, #4a5e50);
+  --avatar-sage: light-dark(#d5e8ff, #294868);
+  --avatar-clay: light-dark(#ffdeca, #5c3b30);
+  --avatar-oat: light-dark(#e8dffc, #46395f);
+  --avatar-forest: light-dark(#bcebe0, #244c4a);
+  --avatar-sage-deep: light-dark(#adcdf4, #345478);
   --avatar-clay-deep: light-dark(#d9ab94, #66493c);
-  --avatar-oat-deep: light-dark(#d3c4a6, #554f41);
-  --avatar-forest-deep: light-dark(#9db7a8, #42594c);
+  --avatar-oat-deep: light-dark(#dbc5fa, #514270);
+  --avatar-forest-deep: light-dark(#9dd6c8, #31605d);
 
-  /* type: Fraunces for wordmark, greetings, headings; Inter for body, UI and numbers */
+  /* type: Fraunces for the identity and greetings, Inter for UI and clinical text */
   --font-display: "Fraunces Variable", ui-serif, Georgia, serif;
   --font-body: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --text-sm: 13px;
@@ -57,9 +62,9 @@
   --leading-tight: 1.2;
 
   /* shape */
-  --radius-control: 10px;
-  --radius-card: 18px;
-  --radius-sheet: 28px; /* ask box, sheets */
+  --radius-control: 9px;
+  --radius-card: 16px;
+  --radius-sheet: 22px; /* ask box, sheets */
   --radius-round: 999px; /* avatars */
 
   /* space: 4 px grid */
@@ -75,9 +80,9 @@
   --space-16: 64px;
 
   /* depth: soft and low */
-  --shadow-1: 0 1px 2px light-dark(rgb(41 45 42 / 0.05), rgb(0 0 0 / 0.3));
-  --shadow-2: 0 1px 2px light-dark(rgb(41 45 42 / 0.04), rgb(0 0 0 / 0.25)),
-    0 8px 24px light-dark(rgb(41 45 42 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-1: 0 1px 3px light-dark(rgb(19 52 72 / 0.045), rgb(0 0 0 / 0.16));
+  --shadow-2: 0 2px 4px light-dark(rgb(19 52 72 / 0.03), rgb(0 0 0 / 0.15)),
+    0 12px 36px -10px light-dark(rgb(19 52 72 / 0.14), rgb(0 0 0 / 0.32));
 
   /* motion: 150–220 ms ease-out */
   --motion-fast: 150ms;

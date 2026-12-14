@@ -164,7 +164,7 @@ function RecordTimeline({ route }: { route: Route }) {
   return (
     <div className="page">
       <PageHeader title="Records" actions={<WhoSwitcher members={members} value={memberId} onChange={(id) => setParam({ member: id })} allowFamily prefix="For" />}>
-        Everything Haven keeps, newest first. Open anything to see the details and the original.
+        Open a record to see its details and source.
       </PageHeader>
       <div className="records-tools">
         <div className="search">
@@ -172,7 +172,7 @@ function RecordTimeline({ route }: { route: Route }) {
           <label htmlFor="rec-search" className="sr-only">
             Search records
           </label>
-          <TextInput id="rec-search" type="search" placeholder="Search records, like “iron” or “Dr. Ruiz”" value={q} onChange={(e) => setQ(e.target.value)} />
+          <TextInput id="rec-search" type="search" placeholder="Search by test, doctor or keyword" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <div className="filter-chips" role="radiogroup" aria-label="Kind of record">
           {FILTERS.map((f, i) => (
@@ -272,7 +272,7 @@ function RecordList({ memberId, filterIdx, dq, clear }: {
         <div className={`timeline${loading ? " is-refreshing" : ""}`}>
           {filterIdx === 0 ? (
             <p className="soft small tl-note">
-              Daily measurements, like steps and weight, are under <a href={`#/records?f=2${memberId ? `&member=${memberId}` : ""}`}>Measurements</a> and in <a href={`#/health?kind=vital${memberId ? `&member=${memberId}` : ""}`}>Health trends</a>.
+              Find steps and weight in <a href={`#/records?f=2${memberId ? `&member=${memberId}` : ""}`}>Measurements</a> and in <a href={`#/health?kind=vital${memberId ? `&member=${memberId}` : ""}`}>Health trends</a>.
             </p>
           ) : null}
           {months.map(([month, rs]) => (

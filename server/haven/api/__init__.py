@@ -4,13 +4,14 @@ Each owner replaces the ``stub(...)`` bodies in their file. Reach services with 
 helpers in ``haven.api.deps``; they answer 501 when a service is not built yet.
 """
 
-from haven.api import ask, imports, members, models, records, status, visits
+from haven.api import ask, imports, members, models, portals, records, status, visits
 
 ROUTERS = [
     status.router,
     models.router,
     members.router,
     records.router,
+    portals.router,
     imports.router,
     ask.router,
     visits.router,

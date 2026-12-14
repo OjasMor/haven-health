@@ -282,7 +282,7 @@ export function Medicines({ route }: { route: Route }) {
           </>
         }
       >
-        What everyone takes now and what it is for. Haven explains medicines but never suggests starting, stopping or changing one; ask your doctor or pharmacist first.
+        Check with your doctor or pharmacist before starting, stopping or changing a medicine.
       </PageHeader>
       {!membersLoaded ? (
         <Loading />

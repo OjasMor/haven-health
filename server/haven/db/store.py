@@ -606,6 +606,7 @@ class SqliteVault:
     def delete_member(self, member_id: str, *, purge: bool = False) -> None:
         with self._tx() as conn:
             self._require_member(conn, member_id)
+            conn.execute("DELETE FROM meta WHERE key = ?", ("portal:" + member_id,))
             if not purge:
                 now = now_iso()
                 conn.execute(
@@ -1287,6 +1288,21 @@ class SqliteVault:
     def upsert_record(self, rec: RecordIn) -> UpsertResult:
         with self._tx() as conn:
             return self._upsert(conn, rec, {})
+
+    def add_portal_results(self, member_id: str, recs: Sequence[RecordIn]) -> int:
+        """Import a complete page set atomically. Never replace a reviewed or edited value."""
+        with self._tx() as conn:
+            self.check_access(member_id)
+            if self.get_member(member_id).archived_at:
+                raise Forbidden("This profile is archived.")
+            fresh = []
+            for rec in recs:
+                if rec.member_id != member_id or rec.source != "fhir" or not rec.dedupe_key:
+                    raise ValueError("Invalid portal result.")
+                if not conn.execute("SELECT 1 FROM records WHERE member_id=? AND dedupe_key=?",
+                                    (member_id, rec.dedupe_key)).fetchone():
+                    fresh.append(rec)
+            return self.upsert_records(fresh).created
 
     def upsert_records(self, recs: Sequence[RecordIn]) -> UpsertSummary:
         created = updated = 0

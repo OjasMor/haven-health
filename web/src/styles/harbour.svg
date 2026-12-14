@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 286" fill="none">
+  <!-- A small light on the headland. The transparent edges meet the navigation rail. -->
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#377487" stop-opacity="0"/>
+      <stop offset=".62" stop-color="#438592" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#e9be8a" stop-opacity=".9"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#428391"/>
+      <stop offset=".55" stop-color="#1b5162" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#163f50" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#ffce83" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#ffd992" stop-opacity="0"/>
+    </radialGradient>
+    <path id="pine" d="M0 0l-2 10h1l-4 9 2-1-4 10 3-1-5 10h8v5h2v-5h8l-5-10 3 1-4-10 2 1-4-9h1Z"/>
+    <path id="gull" d="M0 0q7 0 10 5 3-6 11-7" stroke="#f6f1dc" stroke-width="1.8" stroke-linecap="round"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h320v173H0z"/>
+  <circle cx="95" cy="130" r="84" fill="url(#glow)"/>
+  <circle cx="95" cy="130" r="31" fill="#ffcf91"/>
+  <path fill="#eac79a" d="M0 130h106l-31 2H0zm10 6h126l-79 2zm87-27 31-2h34l29 2z" opacity=".67"/>
+  <g fill="#bfe6e6">
+    <circle cx="53" cy="50" r="1.1"/><circle cx="256" cy="35" r="1.3"/><circle cx="302" cy="72" r="1"/><circle cx="136" cy="34" r=".9"/>
+  </g>
+  <use href="#gull" transform="translate(135 74) rotate(-9)"/>
+  <use href="#gull" transform="translate(168 55) rotate(13) scale(.69)"/>
+  <use href="#gull" transform="translate(157 87) rotate(-9) scale(.47)"/>
+  <path fill="#53858c" d="M0 102q38 9 53 24l17 2 20 13 28-8 16-9 11 2 39-15 27-4 46-25 30 5 33-8v96H0Z"/>
+  <path fill="#2b606f" d="m0 114 31 9 21 14 19 6 34 4 21 10 51 4 12-23 44-4 61-24 26-21v92H0Z"/>
+  <path fill="url(#water)" d="M0 164h320v122H0z"/>
+  <g fill="#ffe0a5" opacity=".7">
+    <path d="m44 164 97 1-54 2-22-1zm14 8h55l-23 2zm17 7h60l-45 2zM48 184h46l-18 2zm34 7 39-1-4 2zm-9 9h23l-20 1zm39 9 21-1-10 2z"/>
+  </g>
+  <g fill="#164657">
+    <use href="#pine" transform="translate(7 93) scale(1.43)"/>
+    <use href="#pine" x="23" y="112"/><use href="#pine" x="36" y="123"/>
+    <use href="#pine" transform="translate(50 134) scale(.62)"/>
+    <path d="m0 142 36 4 17 9 24 4 11 6H0z"/>
+  </g>
+  <g fill="#103846">
+    <use href="#pine" transform="translate(303 74) scale(1.7)"/>
+    <use href="#pine" transform="translate(280 99) scale(1.07)"/>
+    <use href="#pine" transform="translate(262 112) scale(.72)"/>
+    <path d="m320 115-27 9-9 11-36 2-14 11-29 1-19 13-18 3-10 8 24 1-9 5 147 3Z"/>
+  </g>
+  <path fill="#ffeac9" d="m217 143 6-47h13l5 47z"/>
+  <path fill="#c86c4c" d="m219 126 1.6-12h17.3l1.3 12z"/>
+  <path fill="#1d4354" opacity=".5" d="m230 96 2 47h9l-5-47z"/>
+  <path stroke="#122f40" stroke-width="3" d="M218 96h23m-13-20V69m-2 38v-5m-3 39v-8"/>
+  <path fill="#15384a" d="m217 83 12-10 13 10zM221 83h17v13h-17z"/>
+  <path fill="#ffd495" d="M224 84h10v9h-10Z"/>
+  <circle cx="229" cy="88" r="22" fill="url(#glow)"/>
+  <path fill="#15384a" d="M241 134h16v12h-16z"/>
+  <path fill="#eda97a" d="m238 134 7-8h12l5 8zm6 3h4v5h-4z"/>
+  <path fill="#0e3141" d="m320 150-36 7-12-3-31 10-23 2-10 9-15 4 127 8Z"/>
+  <path fill="#97d4da" opacity=".48" d="m0 177 36 1-36 1zm4 10h26l19 2zm146 4 66-2 42 3zm54 7 116 1-60 2zm-71 9h51l-39 2zM8 215l72 1-38 1zm219 2h82l-54 2zm-56 16h36l-14 2zm-93-4h32l-23 1z"/>
+</svg>

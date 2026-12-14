@@ -1,0 +1,36 @@
+.changes { container-type: inline-size; display: grid; grid-template-columns: minmax(0,1fr); gap: 26px; }
+.since-picker, .changes section > header {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px;
+}
+.since-picker { background: var(--sage); border-radius: 14px; padding: 14px 18px; }
+.since-picker label { display: flex; align-items: center; gap: 12px; font-weight: 600; min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.since-picker .select-wrap { max-width: min(100%, 340px); min-width: 0; }
+.since-picker select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.changes section > p { margin: 8px 0; }
+.change-table, .change-events ul {
+  border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: var(--shadow-1); background: var(--surface); margin: 14px 0;
+}
+.changes ul { list-style: none; padding: 0; }
+.change-table ul { margin: 0; }
+.changes li + li { border-top: 1px solid var(--line); }
+.change-head, .change-row, .change-events li button {
+  display: grid; grid-template-columns: 1.2fr 1fr 1.2fr 1.35fr 18px; gap: 12px;
+  align-items: center; padding: 15px 18px; width: 100%; text-align: left;
+  font-size: 14px; overflow-wrap: anywhere; border-radius: 12px; color: var(--ink-quiet);
+}
+.change-row, .change-events li button { border: 0; background: transparent; }
+.change-events li button { grid-template-columns: min(24%,110px) 1fr min(25%,150px) 18px; }
+.change-head, .change-row small { color: var(--ink-soft); font-size: 13px; }
+.change-head { padding-block: 10px; font-weight: 600; border-bottom: 1px solid var(--line); border-radius: 0; }
+.change-row small { display: block; margin-top: 3px; }
+.change-row > span { display: grid; justify-items: start; min-width: 0; }
+.change-row strong, .change-events strong { color: var(--ink); }
+.change-row:hover, .change-row[aria-expanded=true], .change-events li button:hover { background: var(--sage); }
+@container (max-width: 740px) {
+  .change-head { display: none; }
+  .change-row { grid-template-columns: 1fr 1fr 16px; padding: 13px; }
+  .change-row > svg { grid-area: 1 / 3 / 3 / 4; }
+  .change-events li button { grid-template-columns: 1fr 18px; gap: 2px; }
+  .change-events li button svg { grid-area: 1 / 2 / 4 / 3; }
+}

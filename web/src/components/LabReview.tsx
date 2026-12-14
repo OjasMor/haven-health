@@ -137,6 +137,9 @@ export function LabSpotlight({ list, memberId }: { list: LabSeries[]; memberId: 
         </div>
         <ReadingDetails key={readingKey(active)} reading={active} memberId={memberId} compact />
       </div>
+      <a className="trend-link today-patterns" href={href("/health", { member: memberId, kind: "changes" })}>
+        <Icon name="trend" size={17} />Compare results since a visit
+      </a>
     </section>
   );
 }

@@ -51,7 +51,7 @@ try {
   await p.getByRole("checkbox").check();
   await accept.click();
   await $(".sample-stops a").last().waitFor();
-  assert.equal(await $(".sample-stops a").count(), 3);
+  assert.equal(await $(".sample-stops a").count(), 4);
   assert.deepEqual(await violations(p), []);
   assert.equal(await $(".sidebar-add, .sidebar a[href='#/settings'], input[type=file]").count(), 0);
   // A real saved comparison, no model download or personal data required.
@@ -88,6 +88,23 @@ try {
   await visit.getByRole("combobox").selectOption("");
   await button("Create visit and save").click();
   await p.getByText("Saved to a visit", { exact: true }).waitFor();
+  await tour();
+  await $(".sample-stops a").nth(2).click();
+  await $(".pattern-windows").waitFor();
+  assert.deepEqual(await violations(p), []);
+  await button("Next pair").click();
+  assert.match(await $(".pair-nav").innerText(), /2 of/);
+  await button("Shorter sleep").click();
+  await $(".pair-reading button").first().click();
+  await $(".record-view").waitFor();
+  await p.keyboard.press("Escape");
+  await p.getByRole("radio", { name: "4 weeks" }).click();
+  await $(".pattern-questions button").last().click();
+  await $(".pattern-summary").waitFor();
+  await p.getByRole("radio", { name: "Changes" }).click();
+  await $(".since-picker").waitFor();
+  await $(".change-events").waitFor();
+  assert.deepEqual(await violations(p), []);
   await tour();
   await $(".sample-stops a").first().click();
   await $(".hd-history .link-cell").first().waitFor();

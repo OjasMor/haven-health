@@ -1,0 +1,431 @@
+"""Opt-in SMART standalone patient access. No web view, telemetry or cloud relay.
+
+Only a local, pre-registered catalog can supply endpoints. Access tokens and
+unconfirmed patient details live in memory only. Never log provider responses.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import re
+import secrets
+import time
+import urllib.parse as url
+from contextlib import suppress
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import httpx
+
+from haven.contracts import now_iso
+from haven.errors import BadRequest, Conflict, Forbidden
+from haven.events import network
+from haven.importers.fhir import map_resources
+
+INTERVAL = 6 * 3600
+CALLBACK = "127.0.0.1:48763"
+ID = re.compile(r"[a-zA-Z0-9.-]{1,64}")
+
+
+@dataclass(frozen=True)
+class Portal:
+    id: str
+    name: str
+    client_id: str
+    fhir: str
+    authorize: str
+    token: str
+    offline: bool = False
+    smart_version: int = 2
+
+    def __post_init__(self):
+        if (not re.fullmatch("[a-z][a-z0-9-]{1,40}", self.id) or not self.name.strip()
+                or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,200}", self.client_id)
+                or self.smart_version not in (1, 2) or not isinstance(self.offline, bool)):
+            raise ValueError
+        for endpoint in (self.fhir, self.authorize, self.token):
+            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9._~-]+)*", endpoint):
+                raise ValueError
+            if set(endpoint.split("/")) & {".", ".."}:
+                raise ValueError
+
+    @property
+    def redirect(self):
+        return f"http://{CALLBACK}/callback/{self.id}"
+
+    @property
+    def fingerprint(self):
+        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+
+    def login_url(self, state, verifier, background):
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        scopes = ("patient/Patient.r patient/Observation.rs" if self.smart_version == 2
+                  else "patient/Patient.read patient/Observation.read")
+        return self.authorize + "?" + url.urlencode({
+            "response_type": "code", "client_id": self.client_id, "redirect_uri": self.redirect,
+            "aud": self.fhir, "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
+            "scope": "launch/patient " + scopes + (" offline_access" if background else ""),
+        })
+
+
+def catalog(path: Path) -> dict[str, Portal]:
+    entries = json.loads(path.read_bytes())
+    if not isinstance(entries, list):
+        raise ValueError
+    portals = [Portal(**item) for item in entries]
+    result = {p.id: p for p in portals}
+    if len(result) != len(entries):
+        raise ValueError
+    return result
+
+
+class Reconnect(Exception):
+    """Stop polling until the patient reconnects."""
+
+
+async def request(req: httpx.Request, *, token=False):
+    # A single transport exchange avoids redirect, cookie, proxy and URL logging
+    # behavior of higher-level clients. Never include raw network errors in UI.
+    network.count_outbound()
+    async with asyncio.timeout(30), httpx.AsyncHTTPTransport(trust_env=False) as transport:
+        response = await transport.handle_async_request(req)
+        try:
+            if response.status_code in (401, 403) or (token and response.status_code == 400):
+                raise Reconnect
+            if response.status_code != 200:
+                raise ValueError
+            data = bytearray()
+            async for piece in response.aiter_bytes():
+                data.extend(piece)
+                if len(data) > 8_000_000:
+                    raise ValueError
+            return json.loads(data)
+        finally:
+            await response.aclose()
+
+
+async def exchange(p, **form):
+    data = await request(httpx.Request("POST", p.token, data={"client_id": p.client_id, **form},
+                                      headers={"Accept": "application/json"}), token=True)
+    if not data.get("access_token") or data.get("token_type", "").lower() != "bearer":
+        raise Reconnect
+    return data
+
+
+async def read(endpoint, access):
+    return await request(httpx.Request("GET", endpoint, headers={
+        "Accept": "application/fhir+json", "Authorization": "Bearer " + access,
+    }))
+
+
+async def identify(p, data):
+    patient = data["patient"]
+    if not ID.fullmatch(patient) or patient in (".", ".."):
+        raise Reconnect
+    record = await read(f"{p.fhir}/Patient/{patient}", data["access_token"])
+    if record.get("resourceType") != "Patient" or record.get("id") != patient or record.get("modifierExtension"):
+        raise Reconnect
+    names = [n for n in record["name"] if n.get("use") not in ("old", "maiden")]
+    name = next((n for n in names if n.get("use") == "official"), names[0])
+    display = name.get("text") or " ".join([*name.get("given", []), name.get("family", "")])
+    if not display.strip():
+        raise Reconnect
+    birth = record.get("birthDate")
+    if birth and (not isinstance(birth, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", birth)):
+        raise Reconnect
+    return {"name": display.strip(), "birth": birth}
+
+
+async def labs(p, patient, access, member, check):
+    """Validate every page and every subject before making any results visible."""
+    search = p.fhir + "/Observation"
+    page = search + "?" + url.urlencode({"patient": patient, "category": "laboratory", "_count": 100})
+    seen, resources, skipped = set(), {}, 0
+    while page:
+        check()
+        if (page in seen or len(seen) >= 40 or page.split("?", 1)[0] != search
+                or "#" in page or "\\" in page or len(page) > 8192):
+            raise ValueError
+        seen.add(page)
+        bundle = await read(page, access)
+        if bundle.get("resourceType") != "Bundle" or bundle.get("type") != "searchset":
+            raise ValueError
+        for item in bundle.get("entry", []):
+            r = item["resource"]
+            if r["resourceType"] == "OperationOutcome":
+                if any(i["severity"] in ("fatal", "error") for i in r["issue"]):
+                    raise ValueError
+                skipped += 1
+                continue
+            if (r["resourceType"] != "Observation" or not ID.fullmatch(r["id"])
+                    or r["subject"]["reference"] not in (f"Patient/{patient}", f"{p.fhir}/Patient/{patient}")):
+                raise Reconnect
+            if r.get("status") != "final" or r.get("modifierExtension") or r.get("contained"):
+                skipped += 1
+                continue
+            if r["id"] in resources and resources[r["id"]] != r:
+                raise ValueError
+            resources[r["id"]] = r
+            if len(resources) > 4000:
+                raise ValueError
+        links = [l["url"] for l in bundle.get("link", []) if l.get("relation") == "next"]
+        if len(links) > 1 or (links and not links[0]):
+            raise ValueError
+        page = url.urljoin(page, links[0]) if links else None
+    result = map_resources(resources.values(), member_sex=member.sex, birth_date=member.birth_date)
+    records = {}
+    for draft in result.drafts:
+        if draft.kind != "lab" or draft.held or not draft.occurred_at:
+            skipped += 1
+            continue
+        draft.provider = draft.provider or p.name
+        rec = draft.to_record(member_id=member.id, source="fhir", import_id=None)
+        records[rec.dedupe_key] = rec
+    return list(records.values()), skipped + result.skipped + result.excluded_results
+
+
+async def open_browser(address):
+    proc = await asyncio.create_subprocess_exec("/usr/bin/open", address,
+                                                stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL)
+    if await proc.wait():
+        raise OSError
+
+
+async def authorize(p, background, check):
+    """One short-lived IPv4 loopback listener. Only the system browser sees this URL."""
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
+    received = asyncio.get_running_loop().create_future()
+
+    async def respond(reader, writer):
+        try:
+            async with asyncio.timeout(5):
+                head = (await reader.readuntil(b"\r\n\r\n")).decode("ascii").split("\r\n")
+                method, target, _ = head[0].split()
+                parts = url.urlsplit(target)
+                args = url.parse_qs(parts.query, keep_blank_values=True, max_num_fields=20)
+                valid = (not received.done() and method == "GET" and not parts.netloc and not parts.fragment
+                         and parts.path == url.urlsplit(p.redirect).path and args.get("state") == [state]
+                         and [h.lower() for h in head if h.lower().startswith("host:")] == ["host: " + CALLBACK])
+                if valid:
+                    received.set_result(args)
+                status = b"200 OK" if valid else b"400 Bad Request"
+                writer.write(b"HTTP/1.1 " + status + b"\r\nCache-Control: no-store\r\nConnection: close\r\n"
+                             b"Content-Type: text/plain; charset=utf-8\r\nReferrer-Policy: no-referrer\r\n"
+                             b"Content-Security-Policy: default-src 'none'\r\n\r\n"
+                             b"Return to Haven to check your connection. You can close this tab.")
+                await writer.drain()
+        except (OSError, TimeoutError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            pass
+        finally:
+            writer.close()
+
+    check()
+    server = await asyncio.start_server(respond, "127.0.0.1", int(CALLBACK.split(":")[1]), limit=16384)
+    network.listen(CALLBACK)
+    try:
+        async with server, asyncio.timeout(300):
+            await open_browser(p.login_url(state, verifier, background))
+            args = await received
+    finally:
+        network.unlisten(CALLBACK)
+    if ("error" in args or len(args.get("code", [])) != 1 or not args["code"][0]
+            or ("iss" in args and args["iss"] != [p.fhir])):
+        raise Reconnect
+    check()
+    return await exchange(p, grant_type="authorization_code", redirect_uri=p.redirect,
+                          code=args["code"][0], code_verifier=verifier)
+
+class Connections:
+    """One interactive login per Mac. Authorized profiles refresh independently."""
+
+    def __init__(self, vault, path):
+        self.vault = vault
+        self.invalid = False
+        self.portals = {}
+        try:
+            # Testers can override the bundled, reviewed public registrations locally.
+            self.portals = catalog(path if path.exists() else Path(__file__).with_name("providers.json"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.invalid = True
+        self.pending = None
+        self.login = None
+        self.worker = None
+        self.busy = set()
+
+    def start(self):
+        if self.portals:
+            self.worker = asyncio.create_task(self.run())
+
+    async def aclose(self):
+        for task in (self.login, self.worker):
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        self.pending = None
+
+    def member(self, mid):
+        v = self.vault
+        if not v.encrypted or not v.get_meta("consent_accepted_at"):
+            raise Forbidden("Provider access requires an encrypted vault and your agreement.")
+        v.check_access(mid)
+        m = v.get_member(mid)
+        if m.archived_at:
+            raise Forbidden("This profile is archived.")
+        return m
+
+    def stored(self, mid):
+        return json.loads(self.vault.get_meta("portal:" + mid) or "{}")
+
+    def save(self, mid, pid, grant):
+        self.member(mid)
+        data = self.stored(mid)
+        if grant:
+            data[pid] = grant
+        else:
+            data.pop(pid, None)
+        self.vault.set_meta("portal:" + mid, json.dumps(data) if data else None)
+
+    def status(self, mid):
+        self.member(mid)
+        data = self.stored(mid)
+        rows = []
+        for pid in dict.fromkeys([*self.portals, *data]):
+            p = self.portals.get(pid)
+            g = data.get(pid, {})
+            waiting = self.pending if self.pending and self.pending["key"] == (mid, pid) else {}
+            valid = p and g.get("config") == p.fingerprint
+            rows.append({
+                "id": pid, "name": p.name if p else g["name"],
+                "host": url.urlsplit(p.authorize).hostname if p else None,
+                "offline": bool(p and p.offline), "connected": bool(g),
+                "automatic": bool(valid and g.get("refresh")),
+                "last": g.get("last"), "added": g.get("added"), "skipped": g.get("skipped"),
+                "busy": (mid, pid) in self.busy,
+                "error": waiting.get("error") or (g.get("error") if valid or not g else
+                                                  "The provider configuration changed. Disconnect to remove access."),
+                "pending": waiting.get("nonce"), "identity": waiting.get("identity"),
+                "can_refresh": bool(waiting.get("refresh")),
+            })
+        return {"portals": rows, "invalid": self.invalid}
+
+    async def begin(self, mid, p, background):
+        self.member(mid)
+        if self.pending or p.id in self.stored(mid) or (mid, p.id) in self.busy:
+            raise Conflict("Finish the open sign-in or disconnect the existing account first.")
+        if background and not p.offline:
+            raise BadRequest("This portal only supports one-time imports.")
+        self.pending = {"key": (mid, p.id), "nonce": secrets.token_urlsafe(24)}
+        self.login = asyncio.create_task(self.sign_in(mid, p, background, self.pending))
+
+    async def sign_in(self, mid, p, background, session):
+        try:
+            try:
+                tokens = await authorize(p, background, lambda: self.member(mid))
+                self.member(mid)
+                identity = await identify(p, tokens)
+                member = self.member(mid)
+                if identity["birth"] and member.birth_date and identity["birth"] != member.birth_date:
+                    session["error"] = "Birth dates differ. Check the profile and the portal account."
+                else:
+                    session.update(identity=identity, patient=tokens["patient"], access=tokens["access_token"],
+                                   refresh=tokens.get("refresh_token") if background else None)
+                del tokens
+            except Exception:
+                session["error"] = "Sign-in didn’t finish. Check your portal permissions and try again."
+            await asyncio.sleep(180)
+        finally:
+            if self.pending is session:
+                self.pending = None
+            session.clear()
+
+    def cancel(self, mid, pid, nonce):
+        s = self.pending
+        if not s or s["key"] != (mid, pid) or s["nonce"] != nonce:
+            raise Conflict("This sign-in ended. Please start again.")
+        self.pending = None
+        self.login.cancel()
+        return s.copy()
+
+    async def confirm(self, mid, p, nonce):
+        member = self.member(mid)
+        s = self.cancel(mid, p.id, nonce)
+        if not s.get("identity") or (member.birth_date and s["identity"]["birth"]
+                                     and s["identity"]["birth"] != member.birth_date):
+            raise Conflict("Confirm the patient details first.")
+        grant = dict(config=p.fingerprint, name=p.name, patient=s["patient"],
+                     refresh=s["refresh"], session=secrets.token_urlsafe(24))
+        self.save(mid, p.id, grant)
+        await self.sync(mid, p, access=s["access"])
+
+    async def sync(self, mid, p, *, access=None):
+        member = self.member(mid)
+        key = (mid, p.id)
+        grant = self.stored(mid).get(p.id)
+        if not grant or grant["config"] != p.fingerprint or not (access or grant.get("refresh")):
+            raise Conflict("Please reconnect this portal.")
+        if key in self.busy:
+            raise Conflict("Haven is already checking this portal.")
+
+        def check():
+            self.member(mid)
+            if self.stored(mid).get(p.id, {}).get("session") != grant["session"]:
+                raise Conflict("This portal has been disconnected.")
+
+        self.busy.add(key)
+        try:
+            async with asyncio.timeout(100):
+                if not access:
+                    tokens = await exchange(p, grant_type="refresh_token", refresh_token=grant["refresh"])
+                    check()
+                    if tokens.get("patient", grant["patient"]) != grant["patient"]:
+                        raise Reconnect
+                    if tokens.get("refresh_token"):
+                        grant["refresh"] = tokens["refresh_token"]
+                        self.save(mid, p.id, grant)
+                    access = tokens["access_token"]
+                records, skipped = await labs(p, grant["patient"], access, member, check)
+                check()
+                added = self.vault.add_portal_results(mid, records)
+                grant.update(added=added, skipped=skipped, last=now_iso(), error=None)
+        except Reconnect:
+            grant.update(refresh=None, error="Access changed. Disconnect and sign in again.")
+        except Exception:
+            grant["error"] = "Haven couldn’t finish this check. No results from it were saved."
+        finally:
+            self.busy.discard(key)
+        check()
+        grant["next"] = time.time() + INTERVAL
+        if not grant.get("refresh"):
+            grant.pop("patient", None)
+        self.save(mid, p.id, grant)
+
+    async def due(self):
+        for member in self.vault.list_members():
+            mid = member.id
+            if self.vault.is_locked(mid):
+                continue
+            for pid, g in self.stored(mid).items():
+                p = self.portals.get(pid)
+                if (p and g.get("refresh") and g.get("config") == p.fingerprint
+                        and g.get("next", 0) <= time.time() and (mid, pid) not in self.busy):
+                    with suppress(Conflict, Forbidden):
+                        await self.sync(mid, p)
+
+    async def run(self):
+        while True:
+            # A vault in the middle of a lock or restore may be unavailable.
+            with suppress(Exception):
+                if self.pending:
+                    mid = self.pending["key"][0]
+                    try:
+                        self.member(mid)
+                    except Exception:
+                        self.pending = None
+                        self.login.cancel()
+                if self.vault.get_meta("consent_accepted_at"):
+                    await self.due()
+            await asyncio.sleep(60)

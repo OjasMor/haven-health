@@ -70,14 +70,15 @@ function Privacy() {
         <ul className="set-checks">
           <Check ok>No Haven account or cloud storage. Your vault lives on this Mac.</Check>
           <Check ok>This Mac reads records and runs answers locally. Downloads fetch the models.</Check>
+          <Check ok>Optional portal sign-in lets Haven request patient details and lab results. Manage connections in <a href="#/add">Add a record</a>. Automatic checks require your approval and an unlocked profile.</Check>
           <Check ok>No analytics or tracking of any kind.</Check>
           <Check ok>A temporary local connection lets you receive selected Apple Health readings or scanned pages, or send a visit report to iPhone. Each transfer needs your approval.</Check>
           <Check ok>Source links open in your browser. Copies you export, print or save are outside the vault.</Check>
           {u ? (
             <Check ok={u.outbound_since_launch === 0 ? true : null}>
               {u.outbound_since_launch === 0
-                ? "No model download connections since Haven opened."
-                : `The model downloader has opened ${u.outbound_since_launch} ${u.outbound_since_launch === 1 ? "connection" : "connections"} since Haven opened.`}
+                ? "No model downloads or portal requests since Haven opened."
+                : `Haven has made ${u.outbound_since_launch} ${u.outbound_since_launch === 1 ? "download or portal request" : "download or portal requests"} since Haven opened.`}
             </Check>
           ) : null}
           <Check ok={v.encrypted && v.key_store !== "file"}>
@@ -95,7 +96,7 @@ function Privacy() {
           <details className="tech">
             <summary>Technical details</summary>
             <p className="soft small">
-              The vault API listens on {u.listening.join(", ")}. Only this Mac can reach these addresses. The iPhone receiver is separate and opens only when you start pairing.
+              Haven listens on {u.listening.join(", ")}. Only this Mac can reach these addresses. The iPhone receiver is separate and opens only when you start pairing.
             </p>
           </details>
         ) : null}
