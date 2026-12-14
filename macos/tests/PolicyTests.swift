@@ -29,6 +29,18 @@ do {
           "HTTPS: require PKCE S256")
     check(policy(url, target + "/other").destination(associatedDomains: domains) == nil, "HTTPS: reject other path")
     check(signIn.accepts(URL(string: target + "?code=test")!), "HTTPS: exact path accepted")
+    // Reproduce AuthenticationServices invoking our callback outside the main actor.
+    let callbackURL = URL(string: target + "?code=test")!
+    for succeeded in [false, true] {
+        let result = await withCheckedContinuation { (reply: CheckedContinuation<URL?, Never>) in
+            let handler = signIn.completion { url in
+                MainActor.preconditionIsolated()
+                reply.resume(returning: url)
+            }
+            Task.detached { handler(callbackURL, succeeded ? nil : URLError(.cancelled)) }
+        }
+        check(result == (succeeded ? callbackURL : nil), "HTTPS: off-main completion, success=\(succeeded)")
+    }
     check(!signIn.accepts(URL(string: target + "-other?code=test")!), "HTTPS: prefix collision")
     check(!signIn.accepts(URL(string: target + "?code=test#fragment")!), "HTTPS: no fragments")
     let ready = ReadyInfo(url: origin.baseURL, origin: origin, token: "local-token")
@@ -235,27 +247,13 @@ check(NonceClient.errorMessage(Data(#"{"error":{"code":"bad_request","message":"
 // Against the stub server (it checks X-Haven-Shell against its HAVEN_SHELL_SECRET).
 let e = ProcessInfo.processInfo.environment
 if let raw = e["STUB_READY"], let info = parseReadyLine(raw), let secret = e["STUB_SECRET"] {
-    let sem = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var good: String?
-    nonisolated(unsafe) var bad: String?
-    // Detached: top-level code holds the main actor while it waits.
-    Task.detached {
-        good = await NonceClient.fetch(origin: info.origin, token: info.token, shellSecret: secret, memberId: "01MEMBER")
-        bad = await NonceClient.fetch(origin: info.origin, token: info.token, shellSecret: "wrong-secret", memberId: "01MEMBER")
-        sem.signal()
-    }
-    sem.wait()
+    let good = await NonceClient.fetch(origin: info.origin, token: info.token, shellSecret: secret, memberId: "01MEMBER")
+    let bad = await NonceClient.fetch(origin: info.origin, token: info.token, shellSecret: "wrong-secret", memberId: "01MEMBER")
     check(good == "nonce-01MEMBER", "nonce: stub server gives a nonce with the right secret")
     check(bad == nil, "nonce: stub server refuses a wrong secret")
-    let sem2 = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var reset = false
-    nonisolated(unsafe) var imported = 0
-    Task.detached {
-        reset = await NonceClient.resetPasscode(origin: info.origin, token: info.token, shellSecret: secret, memberId: "01MEMBER")
-        imported = await NonceClient.importPaths(["/tmp/a.pdf", "/tmp/b.pdf"], memberId: nil, origin: info.origin, token: info.token).accepted
-        sem2.signal()
-    }
-    sem2.wait()
+    let reset = await NonceClient.resetPasscode(origin: info.origin, token: info.token, shellSecret: secret, memberId: "01MEMBER")
+    let imported = await NonceClient.importPaths(["/tmp/a.pdf", "/tmp/b.pdf"], memberId: nil, origin: info.origin,
+                                                 token: info.token).accepted
     check(reset, "reset: nonce then DELETE lock against the stub")
     check(imported == 2, "import: both paths accepted by the stub")
 } else {

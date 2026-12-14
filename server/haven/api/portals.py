@@ -19,7 +19,7 @@ class Action(BaseModel):
 
 class NativeAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["launch", "complete", "cancel"]
+    action: Literal["launch", "complete", "cancel", "closed"]
     nonce: str = Field(min_length=1, max_length=128)
     callback: str | None = Field(default=None, max_length=16384)
 

@@ -45,7 +45,7 @@ public enum NonceClient {
     static func portal(_ action: String, nonce: String, ready: ReadyInfo, shellSecret: String,
                        callback: URL? = nil) -> URLRequest? {
         guard !shellSecret.isEmpty, isPlausibleId(nonce),
-              ["launch", "complete", "cancel"].contains(action),
+              ["launch", "complete", "cancel", "closed"].contains(action),
               (action == "complete") == (callback != nil) else { return nil }
         var payload = ["action": action, "nonce": nonce]
         if let callback { payload["callback"] = callback.absoluteString }

@@ -22,7 +22,7 @@ xcodebuild -project HavenPortal.xcodeproj -scheme Haven -configuration Release \
 app="$PWD/build/Portal/Build/Products/Release/Haven.app"
 codesign --verify --strict --deep "$app"
 test -f "$app/Contents/embedded.provisionprofile"
-codesign -d --entitlements - "$app" > build/Portal-signed.plist
+codesign -d --entitlements - --xml "$app" > build/Portal-signed.plist
 python3 - <<'PY'
 import json, plistlib
 from pathlib import Path

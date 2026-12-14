@@ -27,6 +27,16 @@ struct PortalReturn: Decodable, Sendable {
         return (host, target.percentEncodedPath)
     }
 
+    // Safari can complete on an XPC queue. Do not infer main-actor isolation on
+    // the framework callback. Only the UI handoff runs on the main actor.
+    func completion(_ finish: @escaping @MainActor @Sendable (URL?) -> Void)
+        -> @Sendable (URL?, Error?) -> Void {
+        { result, error in
+            let verified = error == nil ? result.flatMap { accepts($0) ? $0 : nil } : nil
+            Task { @MainActor in finish(verified) }
+        }
+    }
+
     func accepts(_ result: URL) -> Bool {
         result.absoluteString.hasPrefix(redirect.absoluteString + "?") && result.fragment == nil
     }

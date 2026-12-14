@@ -316,6 +316,10 @@ async def redeem(p, args, state, verifier, check):
                           code=args["code"][0], code_verifier=verifier)
 
 
+class SignInClosed(Exception):
+    """The system authentication window ended without returning a usable URL."""
+
+
 class NativeLogin:
     """One Mac authentication session. URLs are only exchanged with the native shell."""
 
@@ -333,6 +337,9 @@ class NativeLogin:
         if action == "launch" and self.login and callback is None:
             login, self.login = self.login, None
             return {"url": login, "redirect": self.portal.redirect}
+        if action == "closed" and self.login is None and callback is None:
+            self.received.set_result(None)
+            return {}
         if action != "complete" or self.login or not callback:
             raise Conflict("This sign-in is no longer waiting for a callback.")
         prefix = self.portal.redirect + "?"
@@ -352,6 +359,8 @@ class NativeLogin:
     async def authorize(self, check):
         async with asyncio.timeout(max(0, self.expires - time.monotonic())):
             args = await self.received
+        if args is None:
+            raise SignInClosed
         return await redeem(self.portal, args, self.state, self.verifier, check)
 
 
@@ -486,6 +495,9 @@ class Connections:
                     session.update(identity=identity, patient=tokens["patient"], access=tokens["access_token"],
                                    device=device, refresh=tokens.get("refresh_token") if background and not device else None)
                 del tokens, device
+            except SignInClosed:
+                session["error"] = ("Secure sign-in closed before Haven could connect. "
+                                    "Try again or add a report downloaded from your portal.")
             except Exception:
                 session["error"] = "Sign-in didn’t finish. Check your portal permissions and try again."
             await asyncio.sleep(180)

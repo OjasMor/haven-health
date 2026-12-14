@@ -9,7 +9,7 @@ final class PortalSession: NSObject, ASWebAuthenticationPresentationContextProvi
     private var timeout: Task<Void, Never>?
     private weak var window: NSWindow?
     private var active: String?
-    private var onEnd: ((URL?) -> Void)?
+    private var onEnd: ((String, URL?) -> Void)?
 
     static var domains: [String] {
         guard #available(macOS 14.4, *), let task = SecTaskCreateFromSelf(nil),
@@ -25,20 +25,20 @@ final class PortalSession: NSObject, ASWebAuthenticationPresentationContextProvi
 
     func cancel(_ nonce: String? = nil) {
         guard let active, nonce == nil || nonce == active else { return }
-        finish(active, callback: nil)
+        finish(active, action: "cancel", callback: nil)
     }
 
-    private func finish(_ nonce: String, callback: URL?) {
+    private func finish(_ nonce: String, action: String, callback: URL?) {
         guard active == nonce else { return }
         active = nil
         timeout?.cancel()
         timeout = nil
         let current = session
         session = nil
-        if callback == nil { current?.cancel() }
+        if action == "cancel" { current?.cancel() }
         let end = onEnd
         onEnd = nil
-        end?(callback)
+        end?(action, callback)
     }
 
     func launch(nonce: String, ready: ReadyInfo, secret: String, window: NSWindow) async -> Bool {
@@ -47,14 +47,14 @@ final class PortalSession: NSObject, ASWebAuthenticationPresentationContextProvi
         else { return false }
 
         active = nonce
-        onEnd = { callback in
+        onEnd = { action, callback in
             Task {
-                if let callback,
-                   let reply = NonceClient.portal("complete", nonce: nonce, ready: ready,
-                                                  shellSecret: secret, callback: callback),
-                   let (status, _) = await NonceClient.send(reply), status == 200 { return }
-                if let cancel = NonceClient.portal("cancel", nonce: nonce, ready: ready, shellSecret: secret) {
-                    _ = await NonceClient.send(cancel)
+                if let request = NonceClient.portal(action, nonce: nonce, ready: ready,
+                                                    shellSecret: secret, callback: callback),
+                   let (status, _) = await NonceClient.send(request), status == 200 { return }
+                if action == "complete",
+                   let closed = NonceClient.portal("closed", nonce: nonce, ready: ready, shellSecret: secret) {
+                    _ = await NonceClient.send(closed)
                 }
             }
         }
@@ -66,10 +66,10 @@ final class PortalSession: NSObject, ASWebAuthenticationPresentationContextProvi
         }
         self.window = window
         let auth = ASWebAuthenticationSession(url: signIn.url,
-            callback: .https(host: target.host, path: target.path)) { [weak self] result, error in
-            let verified = error == nil ? result.flatMap { signIn.accepts($0) ? $0 : nil } : nil
-            Task { @MainActor in self?.finish(nonce, callback: verified) }
-        }
+            callback: .https(host: target.host, path: target.path),
+            completionHandler: signIn.completion { [weak self] callback in
+                self?.finish(nonce, action: callback == nil ? "closed" : "complete", callback: callback)
+            })
         auth.presentationContextProvider = self
         auth.prefersEphemeralWebBrowserSession = true
         session = auth

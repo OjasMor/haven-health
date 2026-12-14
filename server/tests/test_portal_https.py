@@ -78,6 +78,19 @@ def test_mac_callback_api(monkeypatch, caplog):
                 assert value not in caplog.text + str(result)
             client.post(path, json={"nonce": nonce, "action": "cancel"}).raise_for_status()
 
+            # macOS may refuse a domain association before showing the browser.
+            nonce = client.post(path, json={"action": "start"}).json()["portals"][0]["pending"]
+            closed = {"action": "closed", "nonce": nonce}
+            assert client.post(native, json=closed, headers=shell).status_code == 409
+            client.post(native, json={**launch, "nonce": nonce}, headers=shell).raise_for_status()
+            assert client.post(native, json=closed).status_code == 403
+            assert client.post(native, json=closed, headers=shell).status_code == 200
+            assert client.post(native, json=closed, headers=shell).status_code == 409
+            failed = client.get("/api/portals/" + mid).json()["portals"][0]
+            assert "Secure sign-in closed" in failed["error"] and not failed["identity"]
+            assert len(calls) == 1 and not failed["connected"]
+            client.post(path, json={"nonce": nonce, "action": "cancel"}).raise_for_status()
+
 
 async def test_canceled_locked_or_expired_session_cannot_redeem(tmp_path):
     p = portal.Portal(**CONFIG)
