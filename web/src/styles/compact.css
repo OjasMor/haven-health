@@ -49,6 +49,16 @@
     outline-offset: -3px;
   }
   .nav .nav-item:not(.on) svg { display: none; }
+  @media (max-width: 660px) and (min-height: 500px) {
+    .nav { flex-wrap: wrap; justify-content: center; gap: 2px; }
+    .nav .nav-item {
+      flex: 1 0 calc(25% - 2px);
+      font-size: 13px;
+      padding-inline: 3px;
+      justify-content: center;
+    }
+    .nav .nav-item.on svg { display: none; }
+  }
   .sidebar .add-menu-list {
     width: min(290px, 93vw);
     top: calc(100% + 4px);

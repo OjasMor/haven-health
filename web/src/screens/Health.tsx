@@ -20,7 +20,8 @@ import { Patterns } from "../components/Patterns";
 import { LabReview, QuestionForVisit } from "../components/LabReview";
 import { FlagMark } from "../components/FlagMark";
 import { ReadReportButton } from "../components/DocumentViewer";
-import { historyCaution, measured, readingIds, reference, reviewRows, revisionLabel, varyingRanges, when } from "../lib/labs";
+import { ResultMeasure } from "../components/ResultMeasure";
+import { change, historyCaution, measured, readingIds, reference, reviewRows, revisionLabel, varyingRanges, when } from "../lib/labs";
 import { GettingReady } from "../components/GettingReady";
 import { UnlockCard } from "./Family";
 import { unitGap, firstName, flagWords, isDiscuss, seriesForDisplay, slugKey, isLockedNow, pointValue, longDate, parseDate, plural, possessive, rangeText, shortDate, today, monthYearShort, formatValue, monthYearLong } from "../lib/format";
@@ -396,6 +397,7 @@ function HealthDetail({ route }: { route: Route }) {
   const varied = kind === "lab" && varyingRanges(visible);
   const mixed = kind === "lab" ? historyCaution(visible) : null;
   const current = kind === "lab" ? reviewRows([s]).find((r) => r.point === s.latest || r.point.record_id === s.latest.record_id) : undefined;
+  const difference = current && !current.caution ? change(current) : null;
   const range = kind === "lab" ? reference(s.latest, s.unit) : rangeText(s.ref_low, s.ref_high, s.unit);
   const first = s.points.find((p) => p.date);
   const spanAvailable = (d: number) => {
@@ -420,27 +422,36 @@ function HealthDetail({ route }: { route: Route }) {
             {member ? ` for ${member.relation?.toLowerCase() === "me" ? "you" : firstName(member.name)}` : ""}{first?.date ? ` since ${monthYearLong(first.date)}` : ""}
           </p>
         </div>
-        <div className={`hd-latest${discuss ? " is-discuss" : ""}`}>
+        {kind === "lab" ? (
+          current?.point.file_id && current.point.record_id && memberId &&
+          <ReadReportButton fileId={current.point.file_id} memberId={memberId} recordId={current.point.record_id} />
+        ) : <div className={`hd-latest${discuss ? " is-discuss" : ""}`}>
           <span className="hd-value">
             {s.latest.value != null ? pointValue(s.latest, s.unit) : measured(s.latest, s.unit)}
             {s.unit && s.latest.value != null ? <span className="hd-unit">{unitGap(s.unit)}{s.unit}</span> : null}
           </span>
           <span className="hd-when soft small">{s.latest.date ? "Latest, " + longDate(s.latest.date, { omitThisYear: true }) : "Date unknown"}</span>
           {s.latest.note || s.note ? <span className="hd-note">{s.latest.note || s.note}</span> : null}
-          {kind === "lab" ? <FlagMark point={s.latest} /> : s.latest.flag ? (
+          {s.latest.flag ? (
             <span className={`hd-flag${discuss ? " is-discuss" : ""}`}>
               {discuss ? <span className="discuss-mark" aria-hidden="true" /> : <Icon name="checkCircle" size={14} />}
               {flagWords(s.latest.flag)}
             </span>
           ) : null}
-        </div>
+        </div>}
       </header>
 
-      {current?.point.file_id && current.point.record_id && memberId ? <div className="hd-paper">
-        {s.what && <p>{s.what}</p>}
-        <ReadReportButton fileId={current.point.file_id} memberId={memberId} recordId={current.point.record_id} />
-      </div> : s.what && <p className="hd-gloss">{s.what}</p>}
-      <section className="hd-chart-card">
+      {s.what && <p className="hd-gloss">{s.what}</p>}
+      <section className={kind === "lab" ? "hd-chart-card hd-overview" : "hd-chart-card"}>
+        {kind === "lab" && <div className="hd-summary">
+          <div className="result-date">{s.latest.date ? "Latest · " + longDate(s.latest.date) : "Date unknown"}</div>
+          <ResultMeasure point={s.latest} unit={s.unit} />
+          {(s.latest.note || s.note) && <p>{s.latest.note || s.note}</p>}
+          {s.latest.flag?.startsWith("critical") && <Notice>Marked critical. Check the date and the original report. If this is a new result, contact your care team promptly.</Notice>}
+          {s.latest.revision && <p className="reading-caution">{revisionLabel(s.latest.revision)}. Check the original report.</p>}
+          {difference && current?.prior && <p><strong>{difference.words}</strong> {difference.same ? "from" : "than"} {measured(current.prior, s.unit)} on {when(current.prior)}.</p>}
+        </div>}
+        <div className="hd-plot">
         <div className="hd-chart-bar">
           <span className="soft small chart-key">
             {range && !varied && !mixed ? <i className="band-swatch" aria-hidden="true" /> : null}
@@ -480,6 +491,7 @@ function HealthDetail({ route }: { route: Route }) {
               ))}
           </ul>
         ) : null}
+        </div>
       </section>
 
       {current && memberId && <ReadingGuide reading={current} memberId={memberId} />}

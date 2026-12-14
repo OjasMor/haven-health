@@ -122,6 +122,15 @@ try {
   const reader = $(".report-guide");
   await $(".report-pin").first().waitFor();
   assert.equal(await $(".report-pin").count(), 4);
+  await button("Adjust").click();
+  await p.getByRole("slider", { name: "Brightness" }).focus();
+  await p.keyboard.press("ArrowRight");
+  assert.equal(await p.getByRole("slider", { name: "Brightness" }).inputValue(), "101");
+  await button("Reset").click();
+  assert.equal(await p.getByRole("slider", { name: "Brightness" }).inputValue(), "100");
+  await p.keyboard.press("Escape");
+  await $(".picture-tools").waitFor({ state: "hidden" });
+  assert.ok(await reader.isVisible());
   assert.equal(await $(".viewer-pages input").inputValue(), "2");
   assert.match(await reader.innerText(), /Hemoglobin A1c/);
   assert.match(await reader.innerText(), /0.1 percentage points lower/);

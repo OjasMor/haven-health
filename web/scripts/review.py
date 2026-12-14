@@ -70,8 +70,11 @@ def provider_review():
 
     async def fake(req, **kwargs):
         assert req.url.host == "river.example.org"
+        if req.url.path == "/register":
+            assert req.headers["Authorization"] == "Bearer access"
+            return {"client_id": "test-device"}
         if req.method == "POST":
-            return {"token_type": "Bearer", "access_token": "renewed"}
+            return {"token_type": "Bearer", "access_token": "renewed", "patient": "demo1"}
         if req.url.path.endswith("/Patient/demo1"):
             return {"resourceType": "Patient", "id": "demo1", "birthDate": "1986-04-12",
                     "name": [{"text": "Elena Rivera"}]}
@@ -81,7 +84,9 @@ def provider_review():
             "category": [{"coding": [{"code": "laboratory"}]}],
             "subject": {"reference": "Patient/demo1"}, "effectiveDateTime": "2026-07-01",
             "code": {"text": "Ferritin"}, "valueQuantity": {"value": 39, "unit": "ng/mL"},
-        }}]}
+        }}, {"resource": {"resourceType": "OperationOutcome", "issue": [
+            {"severity": "warning", "code": "processing"}
+        ]}}]}
 
     with temp_vault(encrypted=True) as v, patch.object(portal, "authorize", authorize), \
             patch.object(portal, "request", fake):
@@ -92,7 +97,8 @@ def provider_review():
         host = "https://river.example.org"
         (v.home / "providers.json").write_text(json.dumps([
             dict(id="river", name="River Clinic · Test portal", client_id="public", offline=True,
-                 fhir=host + "/fhir", authorize=host + "/authorize", token=host + "/token")]))
+                 fhir=host + "/fhir", authorize=host + "/authorize", token=host + "/token",
+                 epic_registration=host + "/register")]))
         app = create_app(v.home, vault=v, model_manager=FakeModelManager(),
                          shell_secret=secrets.token_urlsafe(), specialists=[])
         run_ui(app, "portals.mjs")

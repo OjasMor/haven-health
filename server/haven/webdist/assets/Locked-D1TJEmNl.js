@@ -1,0 +1,1 @@
+import{Kn as e,Rt as t,b as n,nt as r,sn as i}from"./index-DErJyS57.js";var a=e();function o({error:e,memberId:o,onRetry:s}){let{memberById:c,refreshMembers:l}=i(),u=c(o);return e?.code===`locked`&&u?(0,a.jsx)(n,{member:u,onUnlocked:async()=>{await l(),s()}}):(0,a.jsx)(r,{message:t(e),onRetry:s})}export{o as t};

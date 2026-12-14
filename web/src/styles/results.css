@@ -1,0 +1,94 @@
+/* Shared by the lab explorer, full history and the original report. */
+.result-measure { display: grid; gap: 6px; min-width: 0; margin: 12px 0 0; }
+.result-figure { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.result-figure > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font: 615 clamp(34px, 3.35vw, 46px)/1.12 var(--font-body);
+  letter-spacing: -.045em;
+  color: var(--ink);
+}
+.result-figure > strong small { font-size: .52em; font-weight: 500; letter-spacing: -.015em; color: var(--ink-soft); }
+.result-figure .lab-mark { padding: 5px 10px; border-radius: 99px; background: var(--oat); font-weight: 600; }
+.result-figure .lab-mark.within { background: var(--sage); }
+.result-figure .lab-mark.flagged { background: var(--discuss-wash); }
+.result-figure .lab-mark.critical { background: var(--urgent-wash); }
+.result-measure .rangebar { margin: 4px 6px 0; width: calc(100% - 12px); min-width: 0; }
+.result-measure .result-reference, .result-date { margin: 0; font-size: 13px; color: var(--ink-quiet); }
+.result-reference strong { color: var(--ink); font-weight: 580; margin-left: 4px; }
+.result-date { font-weight: 510; }
+.lab-tools, .lab-find, .lab-view { display: flex; align-items: center; }
+.lab-tools { gap: 12px; flex-wrap: wrap; }
+.lab-find {
+  gap: 8px;
+  flex: 1 1 180px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding-inline: 13px;
+}
+.lab-find:focus-within { outline: 2px solid var(--forest); outline-offset: 2px; }
+.lab-find input {
+  appearance: none; background: transparent; color: var(--ink); font-size: 14px;
+  outline: none; border: 0; height: 40px; flex: 1; min-width: 0;
+}
+.lab-find input::placeholder { color: var(--ink-quiet); }
+.lab-tools .btn { min-height: 40px; }
+.lab-view { gap: 2px; background: var(--oat); padding: 4px; border-radius: 12px; }
+.lab-view button {
+  border: 0; border-radius: 9px; background: none; color: var(--ink-quiet); padding: 7px 15px;
+  font-size: 14px; font-weight: 550; transition: background-color var(--motion-fast);
+}
+.lab-view button[aria-pressed=true] { color: var(--forest); background: var(--surface); box-shadow: var(--shadow-1); }
+.lab-view button:hover { color: var(--forest); }
+.lab-period { grid-template-columns: repeat(2, minmax(0,1fr)); margin-top: 12px; }
+.lab-review .review-options { margin: 12px 0; }
+.lab-split { display: grid; grid-template-columns: minmax(296px, 36%) minmax(0, 1fr); gap: 18px; align-items: start; }
+.lab-split .lab-picker {
+  max-height: max(380px, calc(100dvh - 320px));
+  overflow-y: auto;
+  scroll-padding-block: 8px;
+  position: sticky;
+  top: 10px;
+}
+.lab-picker .lab-review-item:first-child { border: 0; }
+.lab-picker .review-tap { grid-template-columns: minmax(0,1fr) fit-content(42%) 16px; gap: 10px; }
+.lab-split .review-tap { grid-template-columns: minmax(0,1fr) fit-content(42%); }
+.lab-picker .review-cols { transition: background-color var(--motion-fast); }
+.lab-picker .review-cols input { margin-inline: 13px 10px; }
+.lab-picker .expanded .review-cols { background: var(--sage); box-shadow: inset 3px 0 var(--forest); }
+.lab-picker .review-name .small { font-size: 12.5px; }
+.lab-picker .lab-review-value { align-items: flex-end; white-space: normal; text-align: right; font-weight: 560; }
+.lab-picker .lab-mark { font-weight: 500; }
+.reading-focus { padding: clamp(18px,2vw,28px); background: var(--surface); gap: 16px; }
+.lab-split .reading-focus { border-radius: 18px; border: 1px solid var(--line); box-shadow: var(--shadow-1); }
+.lab-review-item .reading-focus { padding: 18px; }
+.reading-focus h2 { font: 620 clamp(23px,2.1vw,30px)/1.2 var(--font-body); margin: 5px 0; letter-spacing: -.035em; }
+.reading-focus header .soft { font-size: 15px; }
+.reading-focus .result-measure { margin-top: 18px; }
+.result-chart { min-width: 0; }
+.result-chart .chart { margin: 0; }
+.reading-focus .reading-guide { padding: 16px 0 0; border-top: 1px solid var(--line); }
+.reading-focus .reading-actions { margin-top: 0; gap: 10px 12px; }
+.result-sources { border-top: 1px solid var(--line); padding-top: 12px; }
+.result-sources summary { cursor: pointer; color: var(--forest); font-weight: 560; }
+.result-sources .reading-sources { margin-top: 12px; }
+.hd-overview { display: grid; grid-template-columns: minmax(205px, 30%) minmax(0,1fr); align-items: center; padding: 24px; gap: 24px; }
+.hd-plot { min-width: 0; }
+.hd-summary { min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.hd-summary > p { margin-top: 14px; }
+@media (max-width: 1030px) {
+  .hd-overview { grid-template-columns: minmax(0,1fr); padding: 18px; gap: 16px; }
+}
+@media (max-width: 610px) {
+  .lab-find { flex-basis: 100%; }
+  .lab-tools { gap: 8px; justify-content: space-between; }
+  .lab-view button { font-size: 13px; padding: 7px 10px; }
+  .lab-period { grid-template-columns: minmax(0,1fr); }
+  .lab-picker .review-tap { padding-right: 10px; gap: 7px; }
+  .lab-picker .review-cols input { margin-inline: 10px 8px; }
+  .lab-picker .review-tap strong { font-size: 14px; }
+  .lab-review-item .reading-focus { padding: 15px; }
+}

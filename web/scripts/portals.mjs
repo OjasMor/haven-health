@@ -28,7 +28,9 @@ try {
   const automatic = portal.getByRole("checkbox");
   await automatic.waitFor();
   assert.equal(await automatic.isChecked(), false);
+  assert.ok(await button("Sign in with provider").isDisabled());
   await automatic.check();
+  assert.ok(await button("Sign in with provider").isEnabled());
   await button("Sign in with provider").click();
   await page.locator(".patient-match").waitFor();
   assert.deepEqual(await violations(page), []);
@@ -41,6 +43,8 @@ try {
   await button("Same person, import labs").click();
   await button("Check now").waitFor();
   assert.match(await portal.innerText(), /1 new result/);
+  assert.match(await portal.innerText(), /provider returned a warning/);
+  assert.doesNotMatch(await portal.innerText(), /skipped/);
   assert.equal((await records()).length, 1);
   if (PORTAL_SHOTS) await page.screenshot({ path: PORTAL_SHOTS + "/18-Connected.png" });
   await button("Check now").click();

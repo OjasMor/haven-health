@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { VisitQuestions } from "./VisitQuestions";
 import { ReadReportButton } from "./DocumentViewer";
 import { FlagMark } from "./FlagMark";
 import { LabReport } from "./LabReport";
+import { ResultMeasure } from "./ResultMeasure";
 import { ReadingGuide } from "./ReadingGuide";
 import type { LabPoint, LabSeries } from "../api/types";
 import { useApp } from "../app/state";
@@ -43,7 +44,7 @@ function SourceButton({ point: p, series }: { point: LabPoint; series: LabSeries
   );
 }
 
-export function ReadingDetails({ reading: r, memberId, compact = false, list }: { reading: Reading; memberId: string; compact?: boolean; list?: LabSeries[] }) {
+export function ReadingDetails({ reading: r, memberId, compact = false, featured = false, list }: { reading: Reading; memberId: string; compact?: boolean; featured?: boolean; list?: LabSeries[] }) {
   const { openPanel, status } = useApp();
   const { series: s, point: p, prior } = r;
   const interval = reference(p, s.unit);
@@ -52,15 +53,25 @@ export function ReadingDetails({ reading: r, memberId, compact = false, list }: 
   const multiple = historyCaution(history);
   const varied = varyingRanges(history);
   const ids = readingIds([r]);
+  const sources = !compact && <div className="reading-sources">
+    {prior && <SourceButton point={prior} series={s} />}
+    <SourceButton point={p} series={s} />
+  </div>;
   return (
-    <div className={compact ? "reading-detail spotlight" : "reading-detail"}>
+    <div className={compact ? "reading-detail spotlight" : featured ? "reading-detail reading-focus" : "reading-detail"}>
+      {featured && <header>
+        <div className="result-date">{when(p)}{p.provider && <> · {p.provider}</>}</div>
+        <h2 aria-live="polite">{s.title}</h2>
+        {s.what && <p className="soft">{s.what}</p>}
+        <ResultMeasure point={p} unit={s.unit} />
+      </header>}
       {compact && <div className="reading-title">
         <div><h3>{s.title}</h3><span className="soft small">{when(p)}</span></div>
         <div><strong className="num">{measured(p, s.unit)}</strong><FlagMark point={p} /></div>
       </div>}
       {p.flag?.startsWith("critical") && <Notice>Marked critical. Check the date and the original report. If this is a new result, contact your care team promptly.</Notice>}
       {p.revision && <Notice>{revisionLabel(p.revision)}. Check against the latest report before comparing results.</Notice>}
-      {s.what && <p>{s.what}</p>}
+      {!featured && s.what && <p>{s.what}</p>}
       {compact && (history.filter((t) => t.value != null).length > 1 && !multiple ? (
         <TrendChart points={history} low={varied ? null : p.ref_low} high={varied ? null : p.ref_high}
           unit={s.unit} title={s.title} height={162} onOpen={(t) => t.record_id && openPanel({ kind: "record", id: t.record_id, label: s.title })} />
@@ -72,15 +83,18 @@ export function ReadingDetails({ reading: r, memberId, compact = false, list }: 
         {p.range_source === "guide" ? "General reference" : "Report range"} {interval}
       </p>}
       {r.caution ? <p className="reading-caution">{r.caution}. Check the source records before comparing.</p> :
-        step && prior ? <p><strong>{step.words}</strong> {step.same ? "from" : "than"} the reading of {measured(prior, s.unit)} on {when(prior)}.</p> :
+        step && prior ? <p><strong>{step.words}</strong> {step.same ? "from" : "than"} {measured(prior, s.unit)} on {when(prior)}.</p> :
           prior && <p>These results include words or limits. Check the wording on each report.</p>}
       {compact && multiple && !r.caution && <p className="soft small">{multiple} Open the full history to see each report.</p>}
       {varied && prior && <p className="soft small">Reference ranges vary across this history. Each result keeps its own range.</p>}
-      {!compact && <div className="reading-sources">
-        {prior && <SourceButton point={prior} series={s} />}
-        <SourceButton point={p} series={s} />
-      </div>}
-      <ReadingGuide reading={r} memberId={memberId} list={list} compact={compact} />
+      {featured && history.length > 1 && !multiple && !r.caution && history.every(t => t.value != null) &&
+        <div className="result-chart">
+          <TrendChart points={history} low={varied ? null : p.ref_low} high={varied ? null : p.ref_high}
+            unit={s.unit} title={s.title} height={154} onOpen={t => t.record_id && openPanel({ kind: "record", id: t.record_id, label: s.title })} />
+        </div>}
+      {featured && multiple && !r.caution && <p className="soft">{multiple}</p>}
+      {!featured && sources}
+      {!featured && <ReadingGuide reading={r} memberId={memberId} list={list} compact={compact} />}
       <div className="reading-actions">
         {status.ready && ids.length > 0 && (
           <Button size="sm" variant="primary" icon="ask" onClick={() => askHaven(memberId,
@@ -95,6 +109,13 @@ export function ReadingDetails({ reading: r, memberId, compact = false, list }: 
         {compact && p.record_id && <button type="button" className="trend-link" onClick={() => openPanel({ kind: "record", id: p.record_id!, label: s.title })}>Source</button>}
         {!compact && <QuestionForVisit reading={r} memberId={memberId} />}
       </div>
+      {featured && <>
+        <ReadingGuide reading={r} memberId={memberId} list={list} />
+        <details className="result-sources">
+          <summary>Source records</summary>
+          {sources}
+        </details>
+      </>}
     </div>
   );
 }
@@ -144,8 +165,9 @@ export function LabSpotlight({ list, memberId }: { list: LabSeries[]; memberId: 
   );
 }
 
-function LabRow({ r, list, memberId, chosen, disabled, onToggle, open, expand }: {
+function LabRow({ r, list, memberId, chosen, disabled, onToggle, open, expand, split, explore }: {
   r: Reading; list: LabSeries[]; memberId: string; chosen: boolean; disabled: boolean; onToggle: () => void; open: boolean; expand: () => void;
+  split: boolean; explore: boolean;
 }) {
   const { series: s, point: p } = r;
   const step = change(r);
@@ -155,14 +177,14 @@ function LabRow({ r, list, memberId, chosen, disabled, onToggle, open, expand }:
     <li className={open ? "lab-review-item expanded" : "lab-review-item"}>
       <div className="review-cols">
         <input type="checkbox" checked={chosen} disabled={disabled} onChange={onToggle} aria-label={`Select ${s.title} on ${when(p)}`} />
-        <button type="button" className="review-tap" onClick={expand} aria-expanded={open}>
+        <button type="button" className="review-tap" onClick={expand} aria-expanded={split ? undefined : open} aria-pressed={split ? open : undefined}>
           <span className="review-name">
             <strong>{s.title}</strong><span className="soft small">{when(p, true)}</span>
           </span>
           <span className="lab-review-value num">
             <strong>{measured(p, s.unit)}</strong><FlagMark point={p} />
           </span>
-          <span className="review-before num">
+          {!explore && <><span className="review-before num">
             {r.prior ? <>{measured(r.prior, s.unit)}<span className="small soft">{when(r.prior, true)}</span></> : <span className="small soft">{r.caution || "No match"}</span>}
           </span>
           <span className="review-delta num">
@@ -173,10 +195,11 @@ function LabRow({ r, list, memberId, chosen, disabled, onToggle, open, expand }:
             {history.length > 1 && !historyCaution(history) &&
               <Sparkline points={history.slice(-12)} width={86} height={34} low={varyingRanges(history) ? null : p.ref_low} high={varyingRanges(history) ? null : p.ref_high} />}
           </span>
-          <Icon name={open ? "chevronDown" : "chevronRight"} size={17} />
+          </>}
+          {!split && <Icon name={open ? "chevronDown" : "chevronRight"} size={17} />}
         </button>
       </div>
-      {open && <ReadingDetails reading={r} memberId={memberId} list={list} />}
+      {open && !split && <ReadingDetails featured={explore} reading={r} memberId={memberId} list={list} />}
     </li>
   );
 }
@@ -191,10 +214,23 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
   const [picked, setPicked] = useState<string[]>([]);
   const [opened, setOpened] = useState<string | null>(null);
   const { status } = useApp();
+  const [explore, setExplore] = useState(true);
+  const [wide, setWide] = useState(false);
+  const [datesOpen, showDates] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const layout = window.matchMedia("(min-width: 1060px)");
+    const update = () => setWide(layout.matches);
+    update();
+    layout.addEventListener("change", update);
+    return () => layout.removeEventListener("change", update);
+  }, []);
+  const split = explore && wide;
   const rows = useMemo(() => reviewRows(list, date, baseline), [list, date, baseline]);
   const flagged = rows.filter((r) => isDiscuss(r.point.flag));
   const changed = rows.filter((r) => !r.caution && r.prior?.flag && r.point.flag && r.point.flag !== r.prior.flag);
   const visible = (filter === "all" ? rows : filter === "flagged" ? flagged : changed).filter((r) => matchLab(r.series, search));
+  const active = visible.find(r => readingKey(r) === opened) ?? (split ? visible[0] : undefined);
   const selected = rows.filter((r) => picked.includes(readingKey(r)));
   const ids = readingIds(selected);
   const [question, setQuestion] = useState("");
@@ -207,7 +243,21 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
   }
   return (
     <section className="lab-review" aria-label="Lab review">
-      <div className="review-filters">
+      <div className="lab-tools">
+        <label className="lab-find">
+          <Icon name="search" size={18} />
+          <input type="search" aria-label="Find a test" placeholder="Find a test" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
+        <Button icon="calendarPlus" size="sm" aria-expanded={datesOpen} onClick={() => showDates(!datesOpen)}>
+          {date === "latest" && baseline === "previous" ? "Compare dates" :
+            (date === "latest" ? "Latest" : longDate(date) || "Undated") + " vs. " + (baseline === "previous" ? "previous" : longDate(baseline))}
+        </Button>
+        <div className="lab-view" role="group" aria-label="Results layout">
+          <button aria-pressed={explore} onClick={() => setExplore(true)}>By test</button>
+          <button aria-pressed={!explore} onClick={() => setExplore(false)}>Table</button>
+        </div>
+      </div>
+      {datesOpen && <div className="review-filters lab-period">
         <label>Results from
           <select value={date} onChange={(e) => { setDate(e.target.value); setBaseline("previous"); reset(); }}>
             <option value="latest">Latest for each test</option>
@@ -220,10 +270,7 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
             {dates.filter((d) => d && d < (date === "latest" ? dates[0]! : date)).map((d) => <option key={d} value={d}>{longDate(d)}</option>)}
           </select>
         </label>
-        <label className="lab-search">Find a test
-          <input type="search" placeholder="Try LDL or iron" value={search} onChange={(e) => setSearch(e.target.value)} />
-        </label>
-      </div>
+      </div>}
       <div className="review-options" role="group" aria-label="Filter results">
         {([["all", "All", rows.length], ["flagged", "Flagged", flagged.length], ["changed", "Flag changed", changed.length]] as const).map(([id, name, n]) =>
           <button type="button" key={id} onClick={() => setFilter(id)} aria-pressed={id === filter}>{name} <span>{n}</span></button>)}
@@ -252,24 +299,27 @@ export function LabReview({ list, memberId }: { list: LabSeries[]; memberId: str
             currentIds={selected.flatMap(r => r.point.record_id ? [r.point.record_id] : [])} close={() => setReport(false)} />}
         </div>
       ) : (
-        <p className="lab-review-hint">Open a test to see its sources. Select up to eight readings to compare them or prepare a report.</p>
+        null
       )}
       {visible.length > 0 ? (
-        <div className="review-table">
-          <div className="review-head" aria-hidden="true"><span>Test</span><span>Result</span><span>Earlier</span><span>Change</span><span>History</span></div>
-          <ul>
-            {visible.map((r) => {
-              const key = readingKey(r);
-              const chosen = picked.includes(key);
-              return <LabRow key={key} r={r} list={list} memberId={memberId} chosen={chosen}
-                open={opened === key} expand={() => setOpened(opened === key ? null : key)}
-                disabled={!r.point.record_id || (!chosen && readingIds([...selected, r]).length > 8)}
-                onToggle={() => setPicked(chosen ? picked.filter((x) => x !== key) : [...picked, key])} />;
-            })}
-          </ul>
+        <div className={split ? "lab-split" : ""}>
+          <div className={explore ? "review-table lab-picker" : "review-table"}>
+            {!explore && <div className="review-head" aria-hidden="true"><span>Test</span><span>Result</span><span>Earlier</span><span>Change</span><span>History</span></div>}
+            <ul>
+              {visible.map((r) => {
+                const key = readingKey(r);
+                const chosen = picked.includes(key);
+                return <LabRow key={key} r={r} list={list} memberId={memberId} chosen={chosen}
+                  split={split} explore={explore} open={r === active} expand={() => setOpened(!split && opened === key ? null : key)}
+                  disabled={!r.point.record_id || (!chosen && readingIds([...selected, r]).length > 8)}
+                  onToggle={() => setPicked(chosen ? picked.filter((x) => x !== key) : [...picked, key])} />;
+              })}
+            </ul>
+          </div>
+          {split && active && <ReadingDetails key={readingKey(active)} featured reading={active} memberId={memberId} list={list} />}
         </div>
       ) : <div className="review-empty">No results match these filters. <Button variant="quiet" size="sm" onClick={() => { setFilter("all"); setSearch(""); }}>Show all</Button></div>}
-      <p className="lab-review-hint">Check the original report before comparing results. Test methods and reference ranges can differ between labs. A flag alone can’t tell you what caused a change. {rows.some((r) => r.series.unit === "%") && "Changes marked pp are in percentage points."}</p>
+      <p className="lab-review-hint">Select up to eight readings to compare them or prepare a report. Check the original report before comparing results. Test methods and reference ranges can differ between labs. A flag alone can’t tell you what caused a change. {!explore && rows.some((r) => r.series.unit === "%") && "Changes marked pp are in percentage points."}</p>
     </section>
   );
 }

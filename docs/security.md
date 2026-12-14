@@ -47,7 +47,7 @@ The installer downloads software and public reference data. Model downloads, upd
 
 The [provider pilot](provider-access.md) is disabled by default. When authorized, the native Mac app contacts the configured identity and FHIR servers. The provider sees your account, IP address, patient identifier and requests. The browser can retain a portal session. No local notes, conversations, files or queries are uploaded by this connector. Haven briefly listens on 127.0.0.1 port 48763 for the browser callback. The network counter covers the model downloader and direct portal requests, excluding your browser.
 
-Optional refresh tokens and patient identifiers for ongoing access are stored in the encrypted vault and excluded from Haven’s portable backup. The connector discards access tokens after use. Local disconnection and archiving remove the saved grant. They do not revoke sessions at the provider or remove imported records. A Mac account compromise can expose credentials or alter trusted endpoint configuration. Check the sign-in hostname. An in-flight request can finish after locking, but future checks require an unlocked profile.
+Optional refresh tokens, per-connection private keys, dynamic client IDs and patient identifiers for ongoing access are stored in the encrypted vault and excluded from Haven’s portable backup. The connector discards access tokens after use. Local disconnection and archiving remove the saved grant. They do not revoke sessions at the provider or remove imported records. A Mac account compromise can expose credentials or alter trusted endpoint configuration. Check the sign-in hostname. An in-flight request can finish after locking, but future checks require an unlocked profile.
 
 ## Profile passcodes
 

@@ -18,6 +18,7 @@ import "./styles/labs.css";
 import "./styles/history.css";
 import "./styles/evidence.css";
 import "./styles/compact.css";
+import "./styles/results.css";
 
 export const APP_NAME = "Haven";
 export const WORDMARK = "haven.";

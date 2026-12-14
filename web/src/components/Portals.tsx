@@ -33,7 +33,7 @@ function Account({ portal: p, member, update }: {
     }
   }
   const action = (key: PortalAction, label: string, primary = false) =>
-    <Button variant={primary ? "primary" : "quiet"} size="sm" disabled={!!busy} busy={busy === key}
+    <Button variant={primary ? "primary" : "quiet"} size="sm" disabled={!!busy || (key === "start" && p.device_registration && !automatic)} busy={busy === key}
       onClick={() => act(key)}>{label}</Button>;
   return <div className="portal">
     <div className="portal-title"><Icon name="portal" size={21} /><strong>{p.name}</strong>
@@ -54,6 +54,7 @@ function Account({ portal: p, member, update }: {
     </> : p.connected ? <>
       {p.last && <p role="status">Checked {new Date(p.last).toLocaleString()} · {plural(p.added ?? 0, "new result")}
         {!!p.skipped && " · " + p.skipped + " skipped"} · <a className="trend-link" href={href("/health", { member: member.id, kind: "changes" })}>Review changes</a></p>}
+      {p.warning && <p className="reading-caution">Your provider returned a warning. Check the portal for any missing results.</p>}
       <p className="small soft">{p.automatic ? "Checks every six hours while Haven is running and this profile is unlocked." :
         "Automatic checks are off. Remove this connection to sign in again."} Verify missing or corrected results in your portal.</p>
       {remove && <p>Remove access from this Mac? Imported results stay in Haven. You can also revoke access in your portal.</p>}
@@ -66,6 +67,7 @@ function Account({ portal: p, member, update }: {
       </div>
     </> : <>
       <p>Sign in on your provider’s website to bring final lab results into {member.name}’s profile. Check the website address before signing in.</p>
+      {p.device_registration && <p className="small soft">This portal requires ongoing access. Haven registers a key for this Mac. The private key stays in your encrypted vault. For a one-time import, add a downloaded report instead.</p>}
       {p.offline && <label><input type="checkbox" checked={automatic} onChange={e => setAutomatic(e.target.checked)} />
         Check every six hours while Haven is running and this profile is unlocked, if the portal allows it</label>}
       <div className="portal-actions">{action("start", "Sign in with provider", true)}</div>
@@ -94,7 +96,7 @@ export function Portals({ member }: { member: Member }) {
       placeholder="Find a hospital or clinic…" value={query} onChange={e => setQuery(e.target.value)} />}
     {matching.length > 3 && <p className="soft small">Showing 3 of {matching.length} providers. Search to narrow the list.</p>}
     {!!options.length && !matching.length && <p>No match. Use the download guides below to bring in your records.</p>}
-    {[...active, ...matching.slice(0, 3)].map(p => <Account key={p.id} portal={p} member={member} update={set} />)}
+    {[...active, ...matching.slice(0, 3)].map(p => <Account key={member.id + ":" + p.id} portal={p} member={member} update={set} />)}
     <p className="small soft">Read-only access. Haven requests patient details and observations. Only supported final lab results are added. Check your portal for the full record.</p>
   </section>;
 }

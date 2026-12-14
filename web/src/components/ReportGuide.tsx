@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { LabSeries } from "../api/types";
 import { useApp } from "../app/state";
 import { isDiscuss, plural } from "../lib/format";
-import { change, historyCaution, matchLab, measured, readingIds, reference, revisionLabel, sameDay, varyingRanges, visitQuestion, when } from "../lib/labs";
+import { change, historyCaution, matchLab, measured, readingIds, revisionLabel, sameDay, varyingRanges, visitQuestion, when } from "../lib/labs";
 import type { ReportRow } from "../lib/report";
 import { askHaven } from "../lib/router";
-import { RangeBar, Sparkline } from "./Charts";
+import { Sparkline } from "./Charts";
+import { ResultMeasure } from "./ResultMeasure";
 import { FlagMark } from "./FlagMark";
 import { Icon } from "./Icon";
 import { ReferenceView } from "./ReferenceView";
@@ -110,7 +111,6 @@ function Explanation({ row, rows, series, memberId, choose, marked, draft, updat
   const [saving, save] = useState(!!draft && !saved);
   const [reading, read] = useState(false);
   const { point: p, series: s, prior } = row;
-  const interval = reference(p, s.unit);
   const history = s.points.filter(t => t.date && t.date <= p.date);
   const varied = varyingRanges(history);
   const delta = change(row);
@@ -130,25 +130,13 @@ function Explanation({ row, rows, series, memberId, choose, marked, draft, updat
         <p className="report-kicker">{when(p)} {row.page && <> · Page {row.page}</>}</p>
         <h2 tabIndex={-1} aria-live="polite">{s.title}</h2>
         {s.what && <p>{s.what}</p>}
-        <div className="report-measure">
-          <strong className="num">{measured(p, s.unit)}</strong>
-          <FlagMark point={p} />
-        </div>
+        <ResultMeasure point={p} unit={s.unit} />
         {p.flag?.startsWith("critical") && <Notice>Marked critical. Check the report date. For a new result, contact your care team promptly.</Notice>}
         {p.revision && <Notice>{revisionLabel(p.revision)}. Verify the final report.</Notice>}
-        {interval && p.value != null && (p.ref_low != null || p.ref_high != null) &&
-          <RangeBar value={p.value} low={p.ref_low} high={p.ref_high} unit={s.unit} flag={p.flag} />}
-        {interval && <p className="report-range">
-          {p.range_source === "guide" ? "General reference" : "Report range"} <strong>{interval}</strong>
-        </p>}
         {p.original_unit && p.original_value != null && p.original_value !== p.value &&
           <p className="small">Recorded as {p.original_value} {p.original_unit} before conversion.</p>}
         {p.note && <p className="small">{p.note}</p>}
         {!marked && <p className="soft small">{row.page ? "Check the original. Haven couldn’t locate a unique line." : "Check the original. The page number is unknown."}</p>}
-        {row.line && <details className="report-exact">
-          <summary>Text Haven read</summary>
-          <p>{row.line}</p><small>Check these words against the original.</small>
-        </details>}
       </section>
       {row.caution ? <Notice>{row.caution}. Check the source before comparing these results.</Notice> : prior && (
         <section className="report-change">
@@ -183,6 +171,10 @@ function Explanation({ row, rows, series, memberId, choose, marked, draft, updat
           <Icon name="arrowRight" size={16} />
         </button>)}
       </section>}
+      {row.line && <details className="report-exact">
+        <summary>Original wording</summary>
+        <p>{row.line}</p><small>Check these words against the original.</small>
+      </details>}
       <div className="report-actions" ref={actions}>
         {saving ? <VisitQuestions memberId={memberId} initial={[visitQuestion(row)]} newTitle="Lab review"
           draft={saved ? undefined : draft} onEdit={updateDraft}

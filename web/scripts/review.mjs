@@ -166,7 +166,15 @@ try {
   assert.equal(await $(".review-tap").count(), 1);
   await search.clear();
   await $(".review-tap").first().click();
+  await $(".reading-focus h2").filter({ hasText: "Hemoglobin A1c" }).waitFor();
+  await $(".result-sources summary").click();
   assert.equal(await $(".reading-source").count(), 2);
+  assert.ok(await $(".reading-source").first().isVisible());
+  await click("Table");
+  await $(".review-head").waitFor();
+  assert.ok(await $(".review-tap").first().locator(".review-before").isVisible());
+  await click("By test");
+  await $(".reading-focus .result-reference").waitFor();
   await click("Read the guide");
   await guide.getByText("A question for your clinician").waitFor();
   await p.keyboard.press("Escape");
@@ -192,7 +200,8 @@ try {
   await $(".review-cols input").first().check();
   await $(".review-cols input").nth(1).check();
   await p.getByText("4 readings selected").waitFor();
-  const dates = $("select").first();
+  await click("Compare dates");
+  const dates = $(".lab-period select").first();
   await dates.selectOption({ index: 1 });
   assert.equal(await $(".ask-selection").count(), 0);
   await dates.selectOption({ index: 0 });

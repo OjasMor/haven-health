@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from haven import epic
 from haven.contracts import now_iso
 from haven.errors import BadRequest, Conflict, Forbidden
 from haven.events import network
@@ -27,6 +28,8 @@ from haven.importers.fhir import map_resources
 INTERVAL = 6 * 3600
 CALLBACK = "127.0.0.1:48763"
 ID = re.compile(r"[a-zA-Z0-9.-]{1,64}")
+# Older Epic sites return longer USCDI identifiers. Keep the same path-safe alphabet.
+EPIC_ID = re.compile(r"[a-zA-Z0-9.-]{1,1024}")
 
 
 @dataclass(frozen=True)
@@ -39,17 +42,28 @@ class Portal:
     token: str
     offline: bool = False
     smart_version: int = 2
+    epic_registration: str | None = None
 
     def __post_init__(self):
         if (not re.fullmatch("[a-z][a-z0-9-]{1,40}", self.id) or not self.name.strip()
                 or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,200}", self.client_id)
                 or self.smart_version not in (1, 2) or not isinstance(self.offline, bool)):
             raise ValueError
-        for endpoint in (self.fhir, self.authorize, self.token):
+        endpoints = [self.fhir, self.authorize, self.token]
+        if self.epic_registration is not None:
+            if (not self.offline or url.urlsplit(self.epic_registration).netloc != url.urlsplit(self.token).netloc
+                    or self.epic_registration in endpoints):
+                raise ValueError
+            endpoints.append(self.epic_registration)
+        for endpoint in endpoints:
             if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9._~-]+)*", endpoint):
                 raise ValueError
             if set(endpoint.split("/")) & {".", ".."}:
                 raise ValueError
+
+    def valid_id(self, value):
+        pattern = EPIC_ID if self.epic_registration else ID
+        return isinstance(value, str) and value not in (".", "..") and pattern.fullmatch(value) is not None
 
     @property
     def redirect(self):
@@ -57,7 +71,10 @@ class Portal:
 
     @property
     def fingerprint(self):
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+        config = asdict(self)
+        if not self.epic_registration:  # Keep existing public-client grants valid.
+            config.pop("epic_registration")
+        return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
     def login_url(self, state, verifier, background):
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -85,7 +102,7 @@ class Reconnect(Exception):
     """Stop polling until the patient reconnects."""
 
 
-async def request(req: httpx.Request, *, token=False):
+async def request(req: httpx.Request, *, token=False, registration=False):
     # A single transport exchange avoids redirect, cookie, proxy and URL logging
     # behavior of higher-level clients. Never include raw network errors in UI.
     network.count_outbound()
@@ -94,7 +111,7 @@ async def request(req: httpx.Request, *, token=False):
         try:
             if response.status_code in (401, 403) or (token and response.status_code == 400):
                 raise Reconnect
-            if response.status_code != 200:
+            if response.status_code != 200 and not (registration and response.status_code == 201):
                 raise ValueError
             data = bytearray()
             async for piece in response.aiter_bytes():
@@ -114,6 +131,41 @@ async def exchange(p, **form):
     return data
 
 
+async def register_device(p, initial, check):
+    """Redeem the single-use registrant token only at the pinned registration URL."""
+    public, private = await asyncio.to_thread(epic.new_key)
+    check()
+    reply = await request(httpx.Request(
+        "POST", p.epic_registration,
+        headers={"Authorization": "Bearer " + initial["access_token"], "Accept": "application/json"},
+        json={"software_id": p.client_id, "jwks": {"keys": [public]}},
+    ), registration=True)
+    client = reply.get("client_id")
+    if (not isinstance(client, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,200}", client)
+            or client == p.client_id or reply.get("software_id", p.client_id) != p.client_id
+            or ("grant_types" in reply and (not isinstance(reply["grant_types"], list)
+                                           or epic.JWT_GRANT not in reply["grant_types"]))):
+        raise Reconnect
+    if "jwks" in reply:
+        keys = reply["jwks"]["keys"]
+        if not any(all(k.get(f) == public[f] for f in ("kty", "n", "e")) for k in keys):
+            raise Reconnect
+    return {"client_id": client, "kid": public["kid"], "private": private}
+
+
+async def device_access(p, device, check, expected_patient):
+    assertion = await asyncio.to_thread(epic.assertion, device, p.token)
+    check()
+    tokens = await exchange(p, client_id=device["client_id"], grant_type=epic.JWT_GRANT, assertion=assertion)
+    if not tokens.get("patient") or (expected_patient is not None and tokens["patient"] != expected_patient):
+        raise Reconnect
+    return tokens
+
+
+def renewable(grant):
+    return bool(grant.get("refresh") or grant.get("device"))
+
+
 async def read(endpoint, access):
     return await request(httpx.Request("GET", endpoint, headers={
         "Accept": "application/fhir+json", "Authorization": "Bearer " + access,
@@ -122,7 +174,7 @@ async def read(endpoint, access):
 
 async def identify(p, data):
     patient = data["patient"]
-    if not ID.fullmatch(patient) or patient in (".", ".."):
+    if not p.valid_id(patient):
         raise Reconnect
     record = await read(f"{p.fhir}/Patient/{patient}", data["access_token"])
     if record.get("resourceType") != "Patient" or record.get("id") != patient or record.get("modifierExtension"):
@@ -143,6 +195,7 @@ async def labs(p, patient, access, member, check):
     search = p.fhir + "/Observation"
     page = search + "?" + url.urlencode({"patient": patient, "category": "laboratory", "_count": 100})
     seen, resources, skipped = set(), {}, 0
+    warning = False
     while page:
         check()
         if (page in seen or len(seen) >= 40 or page.split("?", 1)[0] != search
@@ -155,11 +208,13 @@ async def labs(p, patient, access, member, check):
         for item in bundle.get("entry", []):
             r = item["resource"]
             if r["resourceType"] == "OperationOutcome":
-                if any(i["severity"] in ("fatal", "error") for i in r["issue"]):
+                # Search notices are not test results. Never retain their free text.
+                severities = {i["severity"] for i in r["issue"]}
+                if not severities or severities - {"warning", "information"}:
                     raise ValueError
-                skipped += 1
+                warning = warning or "warning" in severities
                 continue
-            if (r["resourceType"] != "Observation" or not ID.fullmatch(r["id"])
+            if (r["resourceType"] != "Observation" or not p.valid_id(r["id"])
                     or r["subject"]["reference"] not in (f"Patient/{patient}", f"{p.fhir}/Patient/{patient}")):
                 raise Reconnect
             if r.get("status") != "final" or r.get("modifierExtension") or r.get("contained"):
@@ -183,7 +238,7 @@ async def labs(p, patient, access, member, check):
         draft.provider = draft.provider or p.name
         rec = draft.to_record(member_id=member.id, source="fhir", import_id=None)
         records[rec.dedupe_key] = rec
-    return list(records.values()), skipped + result.skipped + result.excluded_results
+    return list(records.values()), skipped + result.skipped + result.excluded_results, warning
 
 
 async def open_browser(address):
@@ -237,6 +292,7 @@ async def authorize(p, background, check):
     check()
     return await exchange(p, grant_type="authorization_code", redirect_uri=p.redirect,
                           code=args["code"][0], code_verifier=verifier)
+
 
 class Connections:
     """One interactive login per Mac. Authorized profiles refresh independently."""
@@ -302,13 +358,15 @@ class Connections:
                 "id": pid, "name": p.name if p else g["name"],
                 "host": url.urlsplit(p.authorize).hostname if p else None,
                 "offline": bool(p and p.offline), "connected": bool(g),
-                "automatic": bool(valid and g.get("refresh")),
+                "device_registration": bool(p and p.epic_registration),
+                "automatic": bool(valid and renewable(g)),
                 "last": g.get("last"), "added": g.get("added"), "skipped": g.get("skipped"),
+                "warning": bool(g.get("warning")),
                 "busy": (mid, pid) in self.busy,
                 "error": waiting.get("error") or (g.get("error") if valid or not g else
                                                   "The provider configuration changed. Disconnect to remove access."),
                 "pending": waiting.get("nonce"), "identity": waiting.get("identity"),
-                "can_refresh": bool(waiting.get("refresh")),
+                "can_refresh": renewable(waiting),
             })
         return {"portals": rows, "invalid": self.invalid}
 
@@ -316,6 +374,8 @@ class Connections:
         self.member(mid)
         if self.pending or p.id in self.stored(mid) or (mid, p.id) in self.busy:
             raise Conflict("Finish the open sign-in or disconnect the existing account first.")
+        if p.epic_registration and not background:
+            raise BadRequest("Choose ongoing access before registering this Mac.")
         if background and not p.offline:
             raise BadRequest("This portal only supports one-time imports.")
         self.pending = {"key": (mid, p.id), "nonce": secrets.token_urlsafe(24)}
@@ -324,16 +384,27 @@ class Connections:
     async def sign_in(self, mid, p, background, session):
         try:
             try:
-                tokens = await authorize(p, background, lambda: self.member(mid))
-                self.member(mid)
+                def check():
+                    if session is not self.pending:
+                        raise Reconnect
+                    self.member(mid)
+
+                tokens = await authorize(p, background, check)
+                check()
+                device = None
+                if p.epic_registration:
+                    device = await register_device(p, tokens, check)
+                    check()
+                    tokens = await device_access(p, device, check, tokens.get("patient"))
+                    check()
                 identity = await identify(p, tokens)
                 member = self.member(mid)
                 if identity["birth"] and member.birth_date and identity["birth"] != member.birth_date:
                     session["error"] = "Birth dates differ. Check the profile and the portal account."
                 else:
                     session.update(identity=identity, patient=tokens["patient"], access=tokens["access_token"],
-                                   refresh=tokens.get("refresh_token") if background else None)
-                del tokens
+                                   device=device, refresh=tokens.get("refresh_token") if background and not device else None)
+                del tokens, device
             except Exception:
                 session["error"] = "Sign-in didn’t finish. Check your portal permissions and try again."
             await asyncio.sleep(180)
@@ -357,7 +428,7 @@ class Connections:
                                      and s["identity"]["birth"] != member.birth_date):
             raise Conflict("Confirm the patient details first.")
         grant = dict(config=p.fingerprint, name=p.name, patient=s["patient"],
-                     refresh=s["refresh"], session=secrets.token_urlsafe(24))
+                     refresh=s["refresh"], device=s.get("device"), session=secrets.token_urlsafe(24))
         self.save(mid, p.id, grant)
         await self.sync(mid, p, access=s["access"])
 
@@ -365,7 +436,7 @@ class Connections:
         member = self.member(mid)
         key = (mid, p.id)
         grant = self.stored(mid).get(p.id)
-        if not grant or grant["config"] != p.fingerprint or not (access or grant.get("refresh")):
+        if not grant or grant["config"] != p.fingerprint or not (access or renewable(grant)):
             raise Conflict("Please reconnect this portal.")
         if key in self.busy:
             raise Conflict("Haven is already checking this portal.")
@@ -379,27 +450,30 @@ class Connections:
         try:
             async with asyncio.timeout(100):
                 if not access:
-                    tokens = await exchange(p, grant_type="refresh_token", refresh_token=grant["refresh"])
+                    if p.epic_registration:
+                        tokens = await device_access(p, grant["device"], check, grant["patient"])
+                    else:
+                        tokens = await exchange(p, grant_type="refresh_token", refresh_token=grant["refresh"])
                     check()
                     if tokens.get("patient", grant["patient"]) != grant["patient"]:
                         raise Reconnect
-                    if tokens.get("refresh_token"):
+                    if not p.epic_registration and tokens.get("refresh_token"):
                         grant["refresh"] = tokens["refresh_token"]
                         self.save(mid, p.id, grant)
                     access = tokens["access_token"]
-                records, skipped = await labs(p, grant["patient"], access, member, check)
+                records, skipped, warning = await labs(p, grant["patient"], access, member, check)
                 check()
                 added = self.vault.add_portal_results(mid, records)
-                grant.update(added=added, skipped=skipped, last=now_iso(), error=None)
+                grant.update(added=added, skipped=skipped, warning=warning, last=now_iso(), error=None)
         except Reconnect:
-            grant.update(refresh=None, error="Access changed. Disconnect and sign in again.")
+            grant.update(refresh=None, device=None, error="Access changed. Disconnect and sign in again.")
         except Exception:
             grant["error"] = "Haven couldn’t finish this check. No results from it were saved."
         finally:
             self.busy.discard(key)
         check()
         grant["next"] = time.time() + INTERVAL
-        if not grant.get("refresh"):
+        if not renewable(grant):
             grant.pop("patient", None)
         self.save(mid, p.id, grant)
 
@@ -410,7 +484,7 @@ class Connections:
                 continue
             for pid, g in self.stored(mid).items():
                 p = self.portals.get(pid)
-                if (p and g.get("refresh") and g.get("config") == p.fingerprint
+                if (p and renewable(g) and g.get("config") == p.fingerprint
                         and g.get("next", 0) <= time.time() and (mid, pid) not in self.busy):
                     with suppress(Conflict, Forbidden):
                         await self.sync(mid, p)

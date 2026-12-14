@@ -234,10 +234,10 @@ export const briefHtmlUrl = (visitId: string) => `${root}/api/visits/${enc(visit
 
 export type PortalAction = "start" | "confirm" | "cancel" | "sync" | "disconnect";
 export type PortalConnection = {
-  id: string; name: string; host: string | null; offline: boolean;
+  id: string; name: string; host: string | null; offline: boolean; device_registration: boolean;
   automatic: boolean; connected: boolean; busy: boolean; last: string | null;
   pending: string | null; identity: { name: string; birth: string | null } | null;
-  can_refresh: boolean; added: number | null; skipped: number | null; error: string | null;
+  can_refresh: boolean; warning: boolean; added: number | null; skipped: number | null; error: string | null;
 };
 export type PortalStatus = { portals: PortalConnection[]; invalid: boolean };
 

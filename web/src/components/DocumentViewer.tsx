@@ -72,7 +72,7 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
   const [count, setCount] = useState(0);
   const [password, setPassword] = useState("");
   const [zoom, setZoom] = useState(1);
-  const [framing, frame] = useState<"auto" | "page" | "table">(report ? "table" : "auto");
+  const [framing, frame] = useState<"auto" | "page" | "table">("auto");
   const stage = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
@@ -83,6 +83,18 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
     return () => sizes.disconnect();
   }, []);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const adjustButton = useRef<HTMLButtonElement>(null);
+  const [adjusting, adjust] = useState(false);
+  useEffect(() => {
+    if (!adjusting) return;
+    function dismiss(e: Event) {
+      if (e.target instanceof Element && !e.target.closest(".picture-toggle, .picture-tools")) adjust(false);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, [adjusting]);
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
   const [invert, setInvert] = useState(false);
@@ -180,9 +192,11 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
     if (!drag.current) return;
     setPan({ x: drag.current.px + e.clientX - drag.current.x, y: drag.current.py + e.clientY - drag.current.y });
   };
+  const closeAdjustments = () => {
+    adjust(false);
+    adjustButton.current?.focus();
+  };
   const reset = () => {
-    fit();
-    frame("page");
     setBrightness(100);
     setContrast(100);
     setInvert(false);
@@ -190,7 +204,7 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
 
   return (
     <dialog className={`viewer${guide ? " viewer-guide" : ""}`} aria-modal="true" aria-label={`Viewing ${name}`} ref={rootRef}
-      onCancel={e => { e.preventDefault(); onClose(); }}>
+      onCancel={e => { e.preventDefault(); if (adjusting) closeAdjustments(); else onClose(); }}>
       <header className="viewer-bar">
         <div className="viewer-title">
           <Icon name="document" size={18} />
@@ -202,18 +216,23 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
         </div>
         <div className="viewer-tools">
           <IconButton icon="zoomOut" label="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} />
-          <span className="viewer-zoom num">{Math.round(zoom * 100)}%</span>
+          <span className="viewer-zoom num">{zoom === 1 ? (near ? "Results" : "Fit") : Math.round(zoom * 100) + "%"}</span>
           <IconButton icon="zoomIn" label="Zoom in" onClick={() => setZoom((z) => Math.min(6, z * 1.25))} />
           <IconButton icon="fit" label="Fit to window" onClick={() => { frame("page"); fit(); }} />
           <span className="viewer-sep" />
+          <button type="button" className={`viewer-toggle picture-toggle${adjusting ? " on" : ""}`}
+            ref={adjustButton} aria-expanded={adjusting} onClick={() => adjust(!adjusting)}>
+            <Icon name="contrast" size={16} /><span>Adjust</span>
+          </button>
+          {adjusting && <div className="picture-tools" role="group" aria-label="Image adjustments">
           <label className="viewer-slider">
             <Icon name="sun" size={16} />
-            <span className="sr-only">Brightness</span>
+            <span>Brightness</span>
             <input type="range" min={40} max={200} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
           </label>
           <label className="viewer-slider">
             <Icon name="contrast" size={16} />
-            <span className="sr-only">Contrast</span>
+            <span>Contrast</span>
             <input type="range" min={40} max={250} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} />
           </label>
           <button type="button" className={`viewer-toggle${invert ? " on" : ""}`} aria-pressed={invert} onClick={() => setInvert((v) => !v)}>
@@ -221,6 +240,8 @@ function Viewer({ fileId, name, onClose, note, record, report }: Props) {
             Invert
           </button>
           <Button size="sm" variant="quiet" onClick={reset}>Reset</Button>
+          <Button size="sm" onClick={closeAdjustments}>Done</Button>
+          </div>}
           <span className="viewer-sep" />
           {canGuide && (
             <button type="button" className={`viewer-toggle${guide ? " on" : ""}`} aria-pressed={guide}
