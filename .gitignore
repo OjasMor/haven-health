@@ -34,3 +34,9 @@ companion/build/
 companion/DerivedData/
 xcuserdata/
 *.xcuserstate
+
+# Local Xcode signing and hosting configuration
+macos/HavenPortal.xcodeproj/
+*.provisionprofile
+*.mobileprovision
+deploy/epic-return/.vercel/

@@ -17,6 +17,12 @@ are accepted and ignored. The launcher is written to
 `Haven.app/Contents/Resources/haven.conf` (`launcher=/abs/path`) before signing; if you edit
 that file afterwards the signature breaks, so rebuild instead.
 
+## Signed provider development build
+
+For [HTTPS portal testing](../docs/provider-access.md) use Xcode with the macOS 26 SDK, XcodeGen, Python 3 and a development team authorized to provision `org.haven.mac` with Associated Domains. Sign in to the team in Xcode. From the repo root, set `DEVELOPMENT_TEAM` to the team ID and run `macos/build-portal.sh --provision`. The flag allows Xcode to update signing resources. Omit it for an existing profile. The generated Xcode project and signed app stay local.
+
+The script verifies the signature, embedded profile presence, signed domain entitlement and identifier against the association file. Test with an isolated server and fictional patient before any rollout. The normal source installer signs locally and will remove these entitlements if used on the signed app. Distribute a separately signed and notarized build with an appropriate [Developer ID profile](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) for public use outside the App Store.
+
 ## How the app starts its server
 
 1. `HAVEN_DEV_SERVER_CMD`, run by `/bin/sh -c` (development and tests). In this repo use

@@ -1,0 +1,47 @@
+# Development build for exercising the native HTTPS callback on a registered Mac.
+name: HavenPortal
+options:
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  Haven:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Core
+      - Sources/App
+      - ../companion/Shared
+      - path: Resources/Fonts
+        type: folder
+        buildPhase: resources
+      - path: icon/Haven.icns
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.haven.mac
+        INFOPLIST_FILE: build/Portal-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Portal.entitlements
+        ENABLE_APP_SANDBOX: NO
+    dependencies:
+      - target: haven-docread
+        link: false
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+  haven-docread:
+    type: tool
+    platform: macOS
+    sources:
+      - Sources/DocRead
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: HavenDocRead
+        OTHER_SWIFT_FLAGS: "$(inherited) -parse-as-library"
+        SKIP_INSTALL: YES

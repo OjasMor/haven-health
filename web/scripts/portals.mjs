@@ -20,11 +20,40 @@ try {
     }
     return route.continue();
   });
+  // Simulate the system sign-in window. Never pass the shell secret, login
+  // URL or returned code to the embedded page, even in this test.
+  const native = async payload => {
+    const response = await page.request.post(origin + "/api/portals/native", {
+      headers: { "X-Haven-Token": REVIEW_TOKEN, "X-Haven-Shell": process.env.REVIEW_SHELL },
+      data: payload,
+    });
+    assert.equal(response.status(), 200);
+    return response.json();
+  };
+  const bridge = [];
+  await page.exposeFunction("signInTest", async msg => {
+    if (msg.type !== "portalSignIn") return false;
+    assert.deepEqual(Object.keys(msg).sort(), ["nonce", "type"]);
+    const { nonce } = msg;
+    const { url, redirect } = await native({ nonce, action: "launch" });
+    const query = new URL(url).searchParams;
+    assert.equal(redirect, "https://connect.example.org/callback/river");
+    assert.equal(query.get("redirect_uri"), redirect);
+    assert.match(query.get("scope"), /offline_access/);
+    await native({ nonce, action: "complete",
+      callback: redirect + "?code=sample-test&state=" + query.get("state") });
+    bridge.push(nonce);
+    return true;
+  });
   await page.addInitScript(() => Object.defineProperty(window, "webkit", { value: {
-    messageHandlers: { haven: { postMessage: async () => ({}) } },
+    messageHandlers: { haven: { postMessage: message => window.signInTest(message) } },
   } }));
   await page.goto(origin + "/?token=" + REVIEW_TOKEN + "#/add");
   const portal = page.locator(".portal");
+  await portal.getByText(/Secure sign-in needs/).waitFor();
+  assert.equal(await button("Sign in with provider").count(), 0);
+  await page.addInitScript(() => Object.defineProperty(window, "havenShell", { value: { portalSignIn: true } }));
+  await page.reload();
   const automatic = portal.getByRole("checkbox");
   await automatic.waitFor();
   assert.equal(await automatic.isChecked(), false);
@@ -53,6 +82,7 @@ try {
   await button("Remove access").click();
   await automatic.waitFor();
   assert.equal((await records()).length, 1);
+  assert.equal(bridge.length, 1);
   assert.deepEqual(errors, []);
   console.log("Passed provider consent, patient confirmation, sync, duplicate check and disconnect.");
 } finally {

@@ -42,6 +42,19 @@ public enum NonceClient {
         return req
     }
 
+    static func portal(_ action: String, nonce: String, ready: ReadyInfo, shellSecret: String,
+                       callback: URL? = nil) -> URLRequest? {
+        guard !shellSecret.isEmpty, isPlausibleId(nonce),
+              ["launch", "complete", "cancel"].contains(action),
+              (action == "complete") == (callback != nil) else { return nil }
+        var payload = ["action": action, "nonce": nonce]
+        if let callback { payload["callback"] = callback.absoluteString }
+        guard var req = request("POST", "api/portals/native", origin: ready.origin,
+                                token: ready.token, json: payload) else { return nil }
+        req.setValue(shellSecret, forHTTPHeaderField: shellHeader)
+        return req
+    }
+
     public static func lockProfilesRequest(origin: ServerOrigin, token: String) -> URLRequest? {
         request("POST", "api/profile-session", origin: origin, token: token, json: ["action": "lock"])
     }

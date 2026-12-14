@@ -7,6 +7,7 @@ type ShellMessage =
   | { type: LocalSource; member_id: string }
   | ({ type: "sendVisit" } & VisitSelection)
   | { type: "clearTransfers" | "openSample" | "closeSample" }
+  | { type: "portalSignIn" | "cancelPortalSignIn"; nonce: string }
   | { type: "print"; url?: string }
   | { type: "authenticate"; reason: string }
   | { type: "resetPasscode"; member_id: string; reason?: string }
@@ -73,7 +74,13 @@ export function clearTransfers() {
   if (supportsSource("sendVisit")) void post({ type: "clearTransfers" });
 }
 
-type Capability = LocalSource | "sendVisit" | "openSample" | "closeSample";
+type Capability = LocalSource | "portalSignIn" | "sendVisit" | "openSample" | "closeSample";
+
+/** The page identifies an in-progress sign-in. The native app fetches all URLs itself. */
+export async function portalSignIn(nonce: string, cancel = false) {
+  if (!supportsSource("portalSignIn")) return false;
+  return await post({ type: cancel ? "cancelPortalSignIn" : "portalSignIn", nonce }) === true;
+}
 
 export function openSample() {
   if (supportsSource("openSample")) void post({ type: "openSample" });

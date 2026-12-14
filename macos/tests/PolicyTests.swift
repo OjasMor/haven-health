@@ -13,6 +13,32 @@ func check(_ ok: Bool, _ name: String, line: Int = #line) {
 
 let origin = ServerOrigin(host: "127.0.0.1", port: 51234)
 
+// Authentication callbacks must be pinned to the exact signed Mac domain and issuer path.
+do {
+    let target = "https://connect.example.org/callback/clinic-one"
+    let domains = ["webcredentials:connect.example.org"]
+    func policy(_ address: String, _ redirect: String = target) -> PortalReturn {
+        PortalReturn(url: URL(string: address)!, redirect: URL(string: redirect)!)
+    }
+    let url = "https://clinic.example.org/authorize?response_type=code&code_challenge_method=S256&redirect_uri=" + target
+    let signIn = policy(url)
+    check(signIn.destination(associatedDomains: domains)?.path == "/callback/clinic-one", "HTTPS: trusted destination")
+    check(signIn.destination(associatedDomains: ["webcredentials:other.example.org"]) == nil, "HTTPS: unrelated domain refused")
+    check(policy(url + "&redirect_uri=" + target).destination(associatedDomains: domains) == nil, "HTTPS: duplicate redirect")
+    check(policy(url.replacingOccurrences(of: "S256", with: "plain")).destination(associatedDomains: domains) == nil,
+          "HTTPS: require PKCE S256")
+    check(policy(url, target + "/other").destination(associatedDomains: domains) == nil, "HTTPS: reject other path")
+    check(signIn.accepts(URL(string: target + "?code=test")!), "HTTPS: exact path accepted")
+    check(!signIn.accepts(URL(string: target + "-other?code=test")!), "HTTPS: prefix collision")
+    check(!signIn.accepts(URL(string: target + "?code=test#fragment")!), "HTTPS: no fragments")
+    let ready = ReadyInfo(url: origin.baseURL, origin: origin, token: "local-token")
+    let req = NonceClient.portal("complete", nonce: "native-id", ready: ready, shellSecret: "shell",
+                                 callback: URL(string: target + "?code=test"))
+    check(req?.url?.path == "/api/portals/native" && req?.url?.query == nil, "HTTPS: callback only in POST body")
+    check(req?.value(forHTTPHeaderField: "X-Haven-Shell") == "shell", "HTTPS: shell secret required")
+    check(NonceClient.portal("launch", nonce: "x", ready: ready, shellSecret: "") == nil, "HTTPS: no empty secret")
+}
+
 // A folder selection grants no access to nested, linked or replaced files.
 do {
     let fm = FileManager.default

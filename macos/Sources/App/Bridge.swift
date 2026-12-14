@@ -12,8 +12,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     private var folderSheet: FolderSheet?
     private var visitSheet: SendVisitSheet?
     private var chooser: NSOpenPanel?
+    private let portal = PortalSession()
 
     func cancelReceive() {
+        portal.cancel()
         receiveSheet?.cancel()
         chooser?.cancel(nil)
         chooser = nil
@@ -59,6 +61,22 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         case "clearTransfers":
             cancelReceive()
             replyHandler(nil, nil)
+        case "portalSignIn", "cancelPortalSignIn":
+            guard let nonce = body["nonce"] as? String, isPlausibleId(nonce),
+                  let ready = controller.ready else {
+                replyHandler(false, nil)
+                return
+            }
+            if type == "cancelPortalSignIn" {
+                portal.cancel(nonce)
+                replyHandler(true, nil)
+                return
+            }
+            Task { @MainActor [portal] in
+                let started = await portal.launch(nonce: nonce, ready: ready, secret: controller.shellSecret,
+                                                  window: controller.window)
+                replyHandler(started, nil)
+            }
         case "sendVisit":
             guard let ready = controller.ready, visitSheet == nil, controller.window.attachedSheet == nil,
                   let request = VisitSelection(body, ready: ready) else {

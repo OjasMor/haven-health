@@ -2,9 +2,9 @@
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from haven.api.deps import ERROR_RESPONSES
+from haven.api.deps import ERROR_RESPONSES, require_shell
 from haven.errors import BadRequest, Forbidden
 
 router = APIRouter(prefix="/api/portals", tags=["portals"], responses=ERROR_RESPONSES)
@@ -15,6 +15,23 @@ class Action(BaseModel):
     action: Literal["start", "confirm", "cancel", "sync", "disconnect"]
     nonce: str | None = None
     background: bool = False
+
+
+class NativeAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["launch", "complete", "cancel"]
+    nonce: str = Field(min_length=1, max_length=128)
+    callback: str | None = Field(default=None, max_length=16384)
+
+
+@router.post("/native")
+async def native(body: NativeAction, request: Request):
+    """Authorization URLs and callback codes never pass through the page."""
+    require_shell(request)
+    c = request.app.state.connections
+    if c is None:
+        raise Forbidden("Portal connections require the Haven Mac app and an encrypted vault.")
+    return c.native_action(body.action, body.nonce, body.callback)
 
 
 @router.get("/{member_id}")

@@ -63,17 +63,15 @@ def provider_review():
     from haven import portal
     from haven.contracts import MemberCreate
 
-    async def authorize(p, background, check):
-        check()
-        assert background
-        return {"access_token": "access", "refresh_token": "refresh", "patient": "demo1"}
-
     async def fake(req, **kwargs):
         assert req.url.host == "river.example.org"
         if req.url.path == "/register":
             assert req.headers["Authorization"] == "Bearer access"
             return {"client_id": "test-device"}
         if req.method == "POST":
+            if b"grant_type=authorization_code" in req.content:
+                assert b"code_verifier=" in req.content and b"code=sample-test" in req.content
+                return {"token_type": "Bearer", "access_token": "access", "patient": "demo1"}
             return {"token_type": "Bearer", "access_token": "renewed", "patient": "demo1"}
         if req.url.path.endswith("/Patient/demo1"):
             return {"resourceType": "Patient", "id": "demo1", "birthDate": "1986-04-12",
@@ -88,8 +86,7 @@ def provider_review():
             {"severity": "warning", "code": "processing"}
         ]}}]}
 
-    with temp_vault(encrypted=True) as v, patch.object(portal, "authorize", authorize), \
-            patch.object(portal, "request", fake):
+    with temp_vault(encrypted=True) as v, patch.object(portal, "request", fake):
         os.environ["HAVEN_HOME"] = str(v.home)
         accept_consent(v)
         v.set_meta("onboarding_done", "1")
@@ -98,10 +95,10 @@ def provider_review():
         (v.home / "providers.json").write_text(json.dumps([
             dict(id="river", name="River Clinic · Test portal", client_id="public", offline=True,
                  fhir=host + "/fhir", authorize=host + "/authorize", token=host + "/token",
-                 epic_registration=host + "/register")]))
+                 epic_registration=host + "/register", callback_host="connect.example.org")]))
         app = create_app(v.home, vault=v, model_manager=FakeModelManager(),
                          shell_secret=secrets.token_urlsafe(), specialists=[])
-        run_ui(app, "portals.mjs")
+        run_ui(app, "portals.mjs", REVIEW_SHELL=app.state.services.shell_secret)
 
 
 if __name__ == "__main__":

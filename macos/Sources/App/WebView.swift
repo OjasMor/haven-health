@@ -108,8 +108,9 @@ final class HavenWebView: WKWebView {
     }
 
     private static func shellScript(sample: Bool) -> String {
-        let capabilities = sample ? "closeSample: true" :
+        var capabilities = sample ? "closeSample: true" :
             "openSample: true, receiveHealth: true, reportFolder: true, sendVisit: true"
+        if !sample && !PortalSession.domains.isEmpty { capabilities += ", portalSignIn: true" }
         let version = AppEnvironment.version.replacingOccurrences(of: "\"", with: "")
         return """
         (() => {

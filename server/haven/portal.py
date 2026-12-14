@@ -43,13 +43,22 @@ class Portal:
     offline: bool = False
     smart_version: int = 2
     epic_registration: str | None = None
+    callback_host: str | None = None
+    issuer: str | None = None
 
     def __post_init__(self):
         if (not re.fullmatch("[a-z][a-z0-9-]{1,40}", self.id) or not self.name.strip()
                 or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,200}", self.client_id)
                 or self.smart_version not in (1, 2) or not isinstance(self.offline, bool)):
             raise ValueError
+        if self.callback_host is not None:
+            labels = self.callback_host.split(".")
+            if (len(self.callback_host) > 253 or len(labels) < 2 or not labels[-1].isalpha()
+                    or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)):
+                raise ValueError
         endpoints = [self.fhir, self.authorize, self.token]
+        if self.issuer is not None:
+            endpoints.append(self.issuer)
         if self.epic_registration is not None:
             if (not self.offline or url.urlsplit(self.epic_registration).netloc != url.urlsplit(self.token).netloc
                     or self.epic_registration in endpoints):
@@ -67,12 +76,18 @@ class Portal:
 
     @property
     def redirect(self):
+        if self.callback_host:
+            return f"https://{self.callback_host}/callback/{self.id}"
         return f"http://{CALLBACK}/callback/{self.id}"
 
     @property
     def fingerprint(self):
         config = asdict(self)
-        if not self.epic_registration:  # Keep existing public-client grants valid.
+        if not self.issuer:
+            config.pop("issuer")
+        if not self.callback_host:  # Keep pre-HTTPS grant fingerprints stable.
+            config.pop("callback_host")
+        if not self.epic_registration:
             config.pop("epic_registration")
         return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
@@ -251,6 +266,8 @@ async def open_browser(address):
 
 async def authorize(p, background, check):
     """One short-lived IPv4 loopback listener. Only the system browser sees this URL."""
+    if p.callback_host:
+        raise Reconnect  # A failed native handoff must never fall back to HTTP.
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     received = asyncio.get_running_loop().create_future()
 
@@ -286,12 +303,56 @@ async def authorize(p, background, check):
             args = await received
     finally:
         network.unlisten(CALLBACK)
-    if ("error" in args or len(args.get("code", [])) != 1 or not args["code"][0]
-            or ("iss" in args and args["iss"] != [p.fhir])):
+    return await redeem(p, args, state, verifier, check)
+
+
+async def redeem(p, args, state, verifier, check):
+    if (args.get("state") != [state] or "error" in args
+            or len(args.get("code", [])) != 1 or not args["code"][0]
+            or ("iss" in args and args["iss"] != [p.issuer or p.fhir])):
         raise Reconnect
     check()
     return await exchange(p, grant_type="authorization_code", redirect_uri=p.redirect,
                           code=args["code"][0], code_verifier=verifier)
+
+
+class NativeLogin:
+    """One Mac authentication session. URLs are only exchanged with the native shell."""
+
+    def __init__(self, p, background):
+        self.portal = p
+        self.state = secrets.token_urlsafe(32)
+        self.verifier = secrets.token_urlsafe(64)
+        self.login = p.login_url(self.state, self.verifier, background)
+        self.received = asyncio.get_running_loop().create_future()
+        self.expires = time.monotonic() + 300
+
+    def handle(self, action, callback):
+        if self.received.done() or time.monotonic() >= self.expires:
+            raise Conflict("This sign-in expired. Please start again.")
+        if action == "launch" and self.login and callback is None:
+            login, self.login = self.login, None
+            return {"url": login, "redirect": self.portal.redirect}
+        if action != "complete" or self.login or not callback:
+            raise Conflict("This sign-in is no longer waiting for a callback.")
+        prefix = self.portal.redirect + "?"
+        if (not callback.startswith(prefix) or "#" in callback or not callback.isascii()
+                or any(ord(c) <= 32 or ord(c) == 127 for c in callback)):
+            raise BadRequest("Unexpected sign-in address.")
+        try:
+            args = url.parse_qs(callback[len(prefix):], keep_blank_values=True, max_num_fields=20,
+                                strict_parsing=True, errors="strict")
+        except ValueError:
+            raise BadRequest("Invalid sign-in response.") from None
+        if args.get("state") != [self.state]:
+            raise BadRequest("This response does not match the current sign-in.")
+        self.received.set_result(args)
+        return {}
+
+    async def authorize(self, check):
+        async with asyncio.timeout(max(0, self.expires - time.monotonic())):
+            args = await self.received
+        return await redeem(self.portal, args, self.state, self.verifier, check)
 
 
 class Connections:
@@ -359,6 +420,7 @@ class Connections:
                 "host": url.urlsplit(p.authorize).hostname if p else None,
                 "offline": bool(p and p.offline), "connected": bool(g),
                 "device_registration": bool(p and p.epic_registration),
+                "native_callback": bool(p and p.callback_host),
                 "automatic": bool(valid and renewable(g)),
                 "last": g.get("last"), "added": g.get("added"), "skipped": g.get("skipped"),
                 "warning": bool(g.get("warning")),
@@ -379,7 +441,20 @@ class Connections:
         if background and not p.offline:
             raise BadRequest("This portal only supports one-time imports.")
         self.pending = {"key": (mid, p.id), "nonce": secrets.token_urlsafe(24)}
+        if p.callback_host:
+            self.pending["native"] = NativeLogin(p, background)
         self.login = asyncio.create_task(self.sign_in(mid, p, background, self.pending))
+
+    def native_action(self, action, nonce, callback):
+        s = self.pending
+        if not s or s["nonce"] != nonce or "native" not in s:
+            raise Conflict("Start a new sign-in in Haven.")
+        mid, pid = s["key"]
+        if action == "cancel":
+            self.cancel(mid, pid, nonce)
+            return {}
+        self.member(mid)
+        return s["native"].handle(action, callback)
 
     async def sign_in(self, mid, p, background, session):
         try:
@@ -389,7 +464,13 @@ class Connections:
                         raise Reconnect
                     self.member(mid)
 
-                tokens = await authorize(p, background, check)
+                if p.callback_host:
+                    try:
+                        tokens = await session["native"].authorize(check)
+                    finally:
+                        session.pop("native", None)
+                else:
+                    tokens = await authorize(p, background, check)
                 check()
                 device = None
                 if p.epic_registration:

@@ -5,6 +5,7 @@ import { useApp } from "../app/state";
 import { longDate, plural } from "../lib/format";
 import { errorWords, toApiError, useResource } from "../lib/hooks";
 import { href } from "../lib/router";
+import { portalSignIn, supportsSource } from "../lib/shell";
 import { Icon } from "./Icon";
 import { Button, ErrorNote, TextInput } from "./ui";
 import "../styles/portals.css";
@@ -17,12 +18,24 @@ function Account({ portal: p, member, update }: {
   const [automatic, setAutomatic] = useState(false);
   const [error, setError] = useState("");
   const [remove, setRemove] = useState(false);
+  const unavailable = p.native_callback && !supportsSource("portalSignIn");
   async function act(action: PortalAction) {
     if (busy) return;
     setBusy(action);
     setError("");
     try {
-      update(await api.portalAction(member.id, p, action, action === "start" && automatic));
+      const next = await api.portalAction(member.id, p, action, action === "start" && automatic);
+      if (p.native_callback && action === "start") {
+        const started = next.portals.find(item => item.id === p.id);
+        if (started?.pending && !await portalSignIn(started.pending)) {
+          await api.portalAction(member.id, started, "cancel").catch(() => undefined);
+          update(await api.portals(member.id));
+          setError("Haven couldn’t open secure sign-in. Check the app version and try again.");
+          return;
+        }
+      }
+      if (p.native_callback && action === "cancel" && p.pending) await portalSignIn(p.pending, true);
+      update(next);
       if (action === "confirm" || action === "sync") dataChanged();
       setRemove(false);
       setAutomatic(false);
@@ -65,7 +78,9 @@ function Account({ portal: p, member, update }: {
           <Button size="sm" disabled={!!busy} onClick={() => setRemove(true)}>{p.automatic ? "Disconnect" : "Remove connection"}</Button>
         </>}
       </div>
-    </> : <>
+    </> : unavailable ? (
+      <p>Secure sign-in needs a signed Haven build with provider access on macOS 14.4 or later. You can still add a downloaded report.</p>
+    ) : <>
       <p>Sign in on your provider’s website to bring final lab results into {member.name}’s profile. Check the website address before signing in.</p>
       {p.device_registration && <p className="small soft">This portal requires ongoing access. Haven registers a key for this Mac. The private key stays in your encrypted vault. For a one-time import, add a downloaded report instead.</p>}
       {p.offline && <label><input type="checkbox" checked={automatic} onChange={e => setAutomatic(e.target.checked)} />

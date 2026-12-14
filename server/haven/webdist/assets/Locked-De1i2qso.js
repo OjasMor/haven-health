@@ -1,0 +1,1 @@
+import{Rt as e,b as t,cn as n,nt as r,qn as i}from"./index-DawccNDb.js";var a=i();function o({error:i,memberId:o,onRetry:s}){let{memberById:c,refreshMembers:l}=n(),u=c(o);return i?.code===`locked`&&u?(0,a.jsx)(t,{member:u,onUnlocked:async()=>{await l(),s()}}):(0,a.jsx)(r,{message:e(i),onRetry:s})}export{o as t};
