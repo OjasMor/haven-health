@@ -12,11 +12,16 @@ try {
   page.setDefaultTimeout(8000);
   const button = name => page.getByRole("button", { name, exact: true });
   const errors = [];
+  let manualChecks = 0;
   page.on("pageerror", e => errors.push(e.message));
   await page.route("**/*", route => {
     if (new URL(route.request().url()).origin !== origin) {
       errors.push("Off-device request");
       return route.abort();
+    }
+    const req = route.request();
+    if (req.method() === "POST" && req.url().endsWith("/river") && req.postDataJSON().action === "sync") {
+      manualChecks++;
     }
     return route.continue();
   });
@@ -76,8 +81,19 @@ try {
   assert.doesNotMatch(await portal.innerText(), /skipped/);
   assert.equal((await records()).length, 1);
   if (PORTAL_SHOTS) await page.screenshot({ path: PORTAL_SHOTS + "/18-Connected.png" });
-  await button("Check now").click();
+  // Complete a check outside the page, like the Mac's background worker.
+  // Returning to the open card should only read local status.
+  const [member] = await page.evaluate(() => fetch("./api/members").then(r => r.json()));
+  const background = await page.request.post(origin + "/api/portals/" + member.id + "/river", {
+    headers: { "X-Haven-Token": REVIEW_TOKEN }, data: { action: "sync" },
+  });
+  assert.equal(background.status(), 200);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await portal.getByText(/0 new results/).waitFor();
+  assert.equal(manualChecks, 0);
+  await button("Check now").click();
+  await button("Check now").waitFor();
+  assert.equal(manualChecks, 1);
   await button("Disconnect").click();
   await button("Remove access").click();
   await automatic.waitFor();

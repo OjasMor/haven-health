@@ -95,11 +95,20 @@ export function Portals({ member }: { member: Member }) {
   const { data, reload, set, error } = useResource(s => api.portals(member.id, s), [member.id]);
   const [query, setQuery] = useState("");
   const polling = data?.portals.some(p => p.pending || p.busy);
+  const automatic = data?.portals.some(p => p.connected && p.automatic);
   useEffect(() => {
-    if (!polling) return;
-    const timer = window.setInterval(reload, 1500);
-    return () => clearInterval(timer);
-  }, [polling, reload]);
+    if (!polling && !automatic) return;
+    // Only read the local connection status. The server schedules provider requests.
+    const refresh = () => { if (!document.hidden) reload(); };
+    const timer = window.setInterval(refresh, polling ? 1500 : 30_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [polling, automatic, reload]);
   if (error) return <ErrorNote message={errorWords(error)} onRetry={reload} />;
   if (data?.invalid) return <ErrorNote message="Check the provider settings on this Mac and reopen Haven." />;
   if (!data?.portals.length) return null;

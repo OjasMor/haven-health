@@ -60,12 +60,15 @@ Verify the matching patient, signed-in browser callback, consent refusal, lab da
 
 ### 3. Verify the HTTPS return on Mac
 
-The fictional patient test above used the local HTTP callback. To repeat it using Apple's [HTTPS callback](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29) on macOS 14.4 or later, use these steps.
+The signed Mac build also passed an end-to-end sandbox test with Apple's [HTTPS callback](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29). The system browser returned directly to Haven. After confirming the fictional patient, Haven imported two final results. The background worker and a manual check each obtained fresh access and added zero duplicates. Epic returned a warning on all three searches. The test shortened only the first scheduled delay in a disposable vault, then disconnected and removed the vault. It did not test a six-hour wait or live patient access.
+
+To repeat on macOS 14.4 or later, use these steps.
 
 1. In the Epic sandbox draft add `https://haven-health-connect.vercel.app/callback/epic-test` as a second endpoint URI. Keep the existing loopback address for the original test. Save for sandbox only.
 2. Publish just [the static callback site](../deploy/epic-return/) to the dedicated host. Check that [the origin](https://haven-health-connect.vercel.app/.well-known/apple-app-site-association) and [Apple’s CDN](https://app-site-association.cdn-apple.com/a/v1/haven-health-connect.vercel.app) both return JSON with the signed app’s full identifier in `webcredentials.apps`. For a different publisher, replace the host, entitlement, association and Epic URIs together.
 3. Follow the [signed Mac build instructions](../macos/README.md#signed-provider-development-build). Add `"callback_host": "haven-health-connect.vercel.app"` to the test object above in a disposable vault. Reconnect after changing a registered address. A local build without the entitlement offers file import instead.
-4. Use a test patient and compare the results with the loopback test. Check that cancellation, locking and an expired sign-in all require starting over. Verify that no code is passed through the web interface. On an unsupported browser the static page should tell the patient to close it. Never ask them to copy a callback URL.
+4. Use a test patient and compare the results with the loopback test. Leave the profile unlocked through a scheduled check. The open connection card reads local status when the window regains focus and every 30 seconds while visible. These reads do not trigger provider requests.
+5. Check that cancellation, locking and an expired sign-in all require starting over. Verify that no code is passed through the web interface. On an unsupported browser the static page should tell the patient to close it. Never ask them to copy a callback URL.
 
 ### 4. Activate real patient access
 
