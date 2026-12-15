@@ -42,16 +42,29 @@ def _original_opens(client, recs):
     return orig
 
 
-def test_leave_everything_out_keeps_the_document(client, member):
+def _scanned_report(client, member):
     row = _upload(client, member, GEN / "pdf" / "scanned_lab_report.pdf", "application/pdf")
     items = _waiting(client, row["id"])
     read = [i for i in items if i["kind"] != "document"]
-    assert row["status"] == "needs_review" and len(read) == 17
+    assert row["status"] == "needs_review"
+    # Vision can omit a cell, in which case the reader skips the ambiguous row.
+    # Only unique current results from the 19 rows in fixtures/build.py may be offered.
+    current = {6.8, 4.52, 13.1, 39.8, 88, 462, 221, 160, 48, 29, 144, 6.1, 1.95, 102, 16, 0.91, 82, 140, 4.4}
+    values = {i["value_num"] for i in read}
+    assert all(i["kind"] == "lab" for i in read)
+    assert 17 <= len(read) == len(values) == len({i["title"] for i in read})
+    assert {462, 221} <= values <= current
+    return row, items, read
+
+
+def test_leave_everything_out_keeps_the_document(client, member):
+    row, items, read = _scanned_report(client, member)
     r = client.post(f"/api/imports/{row['id']}/review",
                     json={"accept": [], "reject": [i["id"] for i in items], "member_id": member["id"]})
     assert r.status_code == 200
     out = client.get(f"/api/imports/{row['id']}").json()
-    assert out["status"] == "done" and out["message"] == "You left out all 17 items Haven read. The document is kept."
+    assert out["status"] == "done"
+    assert out["message"] == f"You left out all {len(read)} items Haven read. The document is kept."
     recs = _mine(client, member)
     assert [r["kind"] for r in recs] == ["document"]
     orig = _original_opens(client, recs)
@@ -75,17 +88,21 @@ def test_keep_just_the_picture(client, member):
 
 
 def test_review_in_two_steps_is_described_whole(client, member):
-    row = _upload(client, member, GEN / "pdf" / "scanned_lab_report.pdf", "application/pdf")
-    read = [i for i in _waiting(client, row["id"]) if i["kind"] != "document"]
+    row, _, read = _scanned_report(client, member)
     first, rest = read[:15], read[15:]
-    client.post(f"/api/imports/{row['id']}/review", json={"accept": [i["id"] for i in first], "reject": [rest[0]["id"]],
-                                                          "checked": [i["id"] for i in first]})
+    url = f"/api/imports/{row['id']}/review"
+    keep = [i["id"] for i in first]
+    r = client.post(url, json={"accept": keep, "reject": [rest[0]["id"]], "checked": keep})
+    assert r.status_code == 200
     mid = client.get(f"/api/imports/{row['id']}").json()
     assert mid["status"] == "needs_review"
-    client.post(f"/api/imports/{row['id']}/review", json={"accept": [], "reject": [rest[1]["id"]]})
+    remaining = [i["id"] for i in rest[1:]]
+    assert {i["id"] for i in _waiting(client, row["id"]) if i["kind"] == "lab"} == set(remaining)
+    r = client.post(url, json={"accept": [], "reject": remaining})
+    assert r.status_code == 200
     out = client.get(f"/api/imports/{row['id']}").json()
     assert out["status"] == "done"
-    assert out["message"] == "You kept 15 lab results and left out 2."
+    assert out["message"] == f"You kept 15 lab results and left out {len(rest)}."
     assert out["counts"]["labs"] == 15
     orig = _original_opens(client, _mine(client, member))
     assert orig["summary"].startswith("15 results")
