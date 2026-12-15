@@ -23,6 +23,14 @@ For [HTTPS portal testing](../docs/provider-access.md) use Xcode with the macOS 
 
 The script verifies the signature, embedded profile presence, signed domain entitlement and identifier against the association file. Test with an isolated server and fictional patient before any rollout. The normal source installer signs locally and will remove these entitlements if used on the signed app. Distribute a separately signed and notarized build with an appropriate [Developer ID profile](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) for public use outside the App Store.
 
+### Duplicate copies of Haven
+
+If sign-in closes before the browser opens, check the last lines of the signed build output. The source installer and the signed development build share `org.haven.mac`. When macOS prefers the local copy without Associated Domains, it can skip registering the callback host even if you open the signed app by its full path.
+
+Quit Haven and rerun `macos/build-portal.sh` with your development team set. Each run increments the local development build number so Xcode registers a fresh product. The release version stays the same. If the script still reports another copy, check that path before testing. A separate Mac with only the signed build also avoids this conflict. Leave the vault in place.
+
+To inspect the Mac’s cached association, run `sudo swcutil show | grep -B 2 -A 6 'haven-health-connect.vercel.app'` in Terminal. Check for the expected team and app ID, the `webcredentials` service and site approval. A matching website file alone does not confirm registration on the Mac. Verify the complete return using an Epic test patient.
+
 ## How the app starts its server
 
 1. `HAVEN_DEV_SERVER_CMD`, run by `/bin/sh -c` (development and tests). In this repo use
