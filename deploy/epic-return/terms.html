@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Terms and privacy for connected records · Haven</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fafbf8,#101d22);--text:light-dark(#122e32,#e8f3ef);--muted:light-dark(#475f63,#abc3c7);--accent:light-dark(#096b63,#8bdec9);--rule:light-dark(#d5dfdb,#395354)}
+body{margin:0;color:var(--text);background:var(--bg);font:17px/1.62 system-ui,-apple-system,sans-serif}
+header,main,footer{max-width:43rem;margin:auto;padding:0 clamp(1.2rem,5vw,3rem)}
+header{padding-top:2rem;display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+header b{font:700 36px/1 Georgia,serif;letter-spacing:-1.4px;color:var(--accent)}
+header b span{color:#db773b}header small,.date,footer{color:var(--muted);font-size:.86rem}
+h1,h2{text-wrap:balance;line-height:1.14}
+h1{font:500 clamp(2.2rem,6vw,3.45rem)/1.07 Georgia,serif;letter-spacing:-.04em;margin:3rem 0 1rem}
+h2{font-size:1.38rem;letter-spacing:-.024em;margin:2rem 0 1rem;padding-top:1.8rem;border-top:1px solid var(--rule);scroll-margin-top:1rem}
+p{margin:.9rem 0}ul,ol{padding-left:1.2em}li{padding-left:.23rem;margin:.85em 0}li::marker{color:var(--accent);font-weight:600}
+a{color:var(--accent);text-underline-offset:3px;overflow-wrap:anywhere}a:focus-visible{outline:2px solid;outline-offset:4px}
+nav{display:flex;flex-wrap:wrap;gap:.6em 1.25em;font-size:.93rem;font-weight:600;margin-top:1.6rem}
+footer{margin:3rem auto;padding-bottom:1.5rem}footer p{border-top:1px solid var(--rule);padding-top:1rem}
+@media print{body{font-size:10pt}nav,footer{display:none}h2{break-after:avoid}h1{margin-top:1rem}p,li{break-inside:avoid}*{color:#111}}
+</style></head>
+<body><header><b>haven<span>.</span></b><small>Terms of use and privacy</small></header>
+<main><h1>Connecting your health records to Haven</h1>
+<p class="date"><strong>Effective December 15, 2026</strong></p>
+<p>HOODIE LLC is a for-profit company. We fund Haven ourselves and offer it as a free, open-source Mac app. This notice covers the optional connection to a participating health system. Availability depends on your version of Haven and your provider. You can decline the connection and import a downloaded report instead.</p>
+<nav aria-label="On this page"><a href="#terms">Terms</a><a href="#connect">Connecting</a><a href="#privacy">Privacy</a><a href="#controls">Your controls</a><a href="#support">Support</a></nav>
+<h2 id="terms">Terms of use</h2>
+<p>Only connect a record you’re allowed to access. If you help someone else manage their care, use the access their provider has given you. Check the provider’s address before entering your login information. You sign in with your provider. Haven never asks you to type your portal password into chat.</p>
+<p>Haven helps you organize test results and prepare questions. Scanned text, charts and AI explanations can be wrong. Always check the original report and discuss important decisions with your care team. Do not change treatment based on Haven. For an emergency, call your local emergency number immediately. Nobody monitors Haven for urgent results or messages.</p>
+<p>The connection is read-only. It cannot change the provider’s chart, message the clinic or request treatment. Your provider controls which results it supplies and can limit or stop access. Results can be delayed, missing or later corrected. Prior copies can remain in Haven. Check the portal for the latest version.</p>
+<p>Haven’s software is available under the <a href="https://github.com/OjasMor/haven-health/blob/main/LICENSE">MIT license</a>, including its warranty and liability provisions. Your provider’s terms also apply to your use of its portal.</p>
+<h2 id="connect">What happens when you connect</h2>
+<ol>
+  <li><strong>Choose the profile.</strong> Open <strong>Add a record</strong> and select the person whose results you want to import. The sign-in window takes you to your provider. Review the permissions before continuing.</li>
+  <li><strong>Choose how long to share.</strong> Epic connections require ongoing access. Review the time period shown by your provider and select a duration where offered. You can refuse access. If you approve, Haven can check again during that period without asking or notifying you each time. Your provider can end access sooner.</li>
+  <li><strong>Check the person.</strong> Your provider sends a patient identifier and a demographics record. Haven uses the name and available birth date to help you match the chart. Cancel if anything looks wrong. Canceling here stops the import. If you already approved access at the portal, you can also revoke it there.</li>
+  <li><strong>Import your labs.</strong> After you confirm the match, Haven requests lab observations. It saves supported final results, including available dates, test names, values, units, reference ranges, flags and source details. The provider’s response may include additional fields that Haven does not keep. Haven can use saved results for charts, comparisons, visit preparation and answers you request on your Mac.</li>
+  <li><strong>Check for updates.</strong> For Epic, Haven registers a public key with the provider. The matching private key stays on your Mac. Haven stores the portal name, patient identifier, device key and latest check status in your encrypted vault. It uses short-lived access tokens to retrieve results. It can check about every six hours while it is running, the profile is unlocked and the provider still allows access. You can also choose <strong>Check now</strong>.</li>
+</ol>
+<h2 id="privacy">Privacy and sharing</h2>
+<p>Haven keeps the vault on your Mac. Record searches and conversations with a downloaded model run locally. The connector does not send HOODIE LLC a copy of your chart, lab results or conversations. We use the information from your provider only for features you request.</p>
+<p>We do not sell the information, use it for research, ads, marketing or model training, or use it to build profiles of relatives, care teams or other people. This also applies to data with identifying details removed.</p>
+<p>Your health system sees your sign-in, account, IP address and data requests. Your browser may retain sign-in information. Apple helps your Mac verify which website belongs to Haven. Normally the sign-in response goes directly to the app.</p>
+<p>Vercel hosts this notice and the sign-in return page. Vercel may log your IP address and the web address requested. If your browser loads the return page, that address can include a provider name and a temporary sign-in code. Site administrators may have access to request logs. The return page contains no analytics or forwarding. Close it without copying or sharing the address. Erasing Haven’s vault does not delete the host’s logs. See <a href="https://vercel.com/legal/privacy-notice">Vercel’s privacy notice</a>.</p>
+<p>Anyone with access to your unlocked Mac or vault may see data. Profiles share a family vault. Haven cannot tell you everyone who has viewed a record. You choose what to export, print or transfer to another device. Copies you share can be read by their recipients. Protect any unencrypted exports and backups separately.</p>
+<h2 id="controls">How to stop access, correct records or delete your copy</h2>
+<ul>
+  <li>To stop local checks, use <strong>Add a record → Disconnect → Remove access</strong>. Revoke permission in the provider’s portal as well. Disconnecting leaves the results already imported.</li>
+  <li>For a correction to the original chart, contact your provider. In Haven, open a record and choose <strong>Edit</strong> or <strong>Delete</strong> where available. Local changes do not update your provider’s chart. Disconnect before deleting if you want to prevent a result from being imported again.</li>
+  <li>To keep a copy, use <strong>Settings → Backup and restore → Make a backup</strong>. The encrypted backup includes records across profiles. It excludes portal credentials. It is not a complete copy of every response from the portal.</li>
+  <li>Imported results stay on your Mac until you remove them. There is no automatic expiration. Moving Haven to Trash can leave the vault behind. To remove the entire active vault, unlock every profile and choose <strong>Settings → Backup and restore → Erase everything</strong>. This affects <strong>all profiles</strong>, including other family members.</li>
+  <li>Removing the vault leaves the provider’s original chart, external backups, printed copies and previously shared files intact. Remove those copies separately where appropriate.</li>
+</ul>
+<h2 id="support">Support and privacy requests</h2>
+<p>For missing or incorrect results, contact your provider. Nobody monitors this inbox for medical emergencies.</p>
+<p><strong>Keep health information out of email.</strong> Do not send patient names, reports, screenshots, logs, sign-in links, passwords or verification codes.</p>
+<p>For technical help or a privacy request, email <a href="mailto:havenhealth.support@gmail.com">havenhealth.support@gmail.com</a>. For troubleshooting, include only your Mac and Haven versions, what you tried and what went wrong.</p>
+<p>If you email us, Google processes the message for delivery and storage. Only Haven’s founder handles the inbox. We use your address and message to respond and resolve the request. We delete the correspondence from our mailbox within 30 days after resolution. <a href="https://policies.google.com/privacy">Google’s privacy policy</a> explains how Google handles information.</p>
+<p><a href="https://github.com/OjasMor/haven-health/security/advisories/new">Report a security issue privately</a>. Use a fictional example. Never post health data in a public GitHub issue.</p>
+</main><footer><p>Haven for Mac · HOODIE LLC</p></footer></body></html>

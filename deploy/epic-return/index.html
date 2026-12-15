@@ -12,11 +12,18 @@ header{font:700 32px/1 Georgia,serif;letter-spacing:-1px;color:var(--accent);mar
 header span{color:#df8042}
 h1{font-size:clamp(27px,6vw,36px);font-weight:620;line-height:1.15;letter-spacing:-.035em}
 p{color:var(--soft)}strong{color:var(--ink);font-weight:580}
+nav{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;border-top:1px solid var(--soft);margin:2rem 0;padding:1rem 0;font-size:.94rem}
+a{color:var(--accent);text-underline-offset:3px}
+a:focus-visible{outline:2px solid;outline-offset:4px}
 </style>
 <main>
 <header>haven<span>.</span></header>
 <h1>Connect your health records</h1>
 <p>Start from <strong>Add a record</strong> in the Haven Mac app. If your provider is listed, select it to sign in on your provider’s website.</p>
 <p>You can also download a report from your patient portal and open it in Haven.</p>
+<nav aria-label="Help and privacy">
+<a href="/terms">Terms and privacy</a>
+<a href="/terms#support">Contact support</a>
+</nav>
 </main>
 </html>

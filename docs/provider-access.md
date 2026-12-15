@@ -10,6 +10,8 @@ You do not need a developer account. In **Add a record**, select the person whos
 
 Haven has passed a sign-in and repeat import test against Epic’s sandbox using a fictional patient. **The public catalog is empty. No live health system has been verified in this release.** File import works independently of this pilot. A provider can return incomplete or outdated information. Check the original portal for corrections, withdrawals, missing results or urgent updates. Haven does not monitor emergencies.
 
+Before connecting, read [Haven’s terms and privacy notice](https://haven-health-connect.vercel.app/terms). It explains [how to stop updates or delete your copy](https://haven-health-connect.vercel.app/terms#controls) and [how to contact support](https://haven-health-connect.vercel.app/terms#support). Keep health information and sign-in links out of email.
+
 ## For the developer publishing Haven
 
 Registration belongs to the app publisher. Start with a patient-facing, read-only deployment. Users then authorize their own accounts at participating organizations. Do not distribute a shared login, secret, private key or refresh token.
@@ -71,6 +73,8 @@ To repeat on macOS 14.4 or later, use these steps.
 5. Check that cancellation, locking and an expired sign-in all require starting over. Verify that no code is passed through the web interface. On an unsupported browser the static page should tell the patient to close it. Never ask them to copy a callback URL.
 
 ### 4. Activate real patient access
+
+Haven’s sandbox registration uses [`/terms`](https://haven-health-connect.vercel.app/terms) for **Terms and Conditions Secure URL** and [`/privacy`](https://haven-health-connect.vercel.app/privacy) for **Additional Disclosure Information URL**. Both paths serve [one notice](../deploy/epic-return/terms.html). Epic rejected a URL containing `#privacy`. If you publish a fork, use your own notice, support contact and HTTPS addresses.
 
 1. Verify the published privacy policy, support contact, organization details, release security and requested API scope. Review the data use questionnaires with the publisher. Complete the provider’s testing requirements. Review the [Epic patient-facing app rules](https://fhir.epic.com/Documentation?docId=patientfacingfhirapps) before accepting terms. Marking Ready for Production freezes most technical settings.
 2. Check eligibility for automatic **client ID distribution**. Eligible read-only patient apps can reach participating organizations through that program. Other sites may require individual enablement. This step distributes permission for the app to connect. It does not transfer anyone’s records.
