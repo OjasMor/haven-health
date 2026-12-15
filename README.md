@@ -15,12 +15,13 @@ Your records and the medical model live on your Mac.</p>
 <a href="docs/safety.md">Safety</a>
 </p>
 
-![Haven compares five dates of ferritin and hemoglobin readings from the Rivera family's fictional records, with a shared date control and questions to save](docs/readme/family-comparison.png)
+![Elena Rivera’s fictional ferritin result of 38 ng/mL is in the lab’s range and higher than all four earlier values. Haven also shows the change since the comparison date.](docs/readme/family-changes.png)
 
-**“How have my ferritin and hemoglobin changed together?”** In Elena’s records, both reached
-their lowest recorded values on July 19, 2025. Pick that date to check the numbers, units and
-ranges on the two reports. Haven calculates the comparison directly from the records.
-The chart works offline, even without a model. The results alone can’t tell you why they changed.
+**“It’s in range. Is it usual for me?”** In the fictional Rivera family, Elena’s latest
+ferritin is 38 ng/mL. Her four earlier readings ranged from 11 to 34. Haven shows both
+the lab’s range and her own history. Pick a visit or a date, see what changed and open
+the original report. The comparison works offline without a model. A change alone
+can’t tell you what caused it.
 
 > Haven provides health information and can make mistakes. Check the original report and
 > discuss decisions with a clinician. In an emergency, call 911 or your local emergency
@@ -59,11 +60,11 @@ from a [source checkout](#build-and-test) and open the private local link in Ter
 The Riveras live in a temporary encrypted vault. It closes separately from your own
 records. Keep real names, questions and files out of the tour.
 
-1. **Follow Elena’s iron results.** Compare the two tests in Ask Haven. Change the date and follow a reading to its source. Save a question for a visit.
+1. **Follow Elena’s results.** Open Health → Changes and choose Past 365 days. Select ferritin, then ask “How have my ferritin and hemoglobin changed together?” in Ask Haven. [Compare the readings](docs/readme/family-comparison.png) and save a question for a visit.
 2. **Check Daniel’s A1c.** Choose **Read report**. Click the glucose line on page two. See its range and the earlier reading, then follow the link back to A1c.
 3. **Get ready for Rosa’s visit.** Open Health → History and select the results you want to discuss. Preview a short report. Choose whether to include the person’s name, lab names, earlier readings or visit questions.
 
-![The reader highlights A1c on page two of Daniel’s fictional report, with its own range, the change since March, a reading guide and a link to glucose](docs/readme/family-reader.png)
+![Haven highlights A1c on page two of Daniel’s fictional report and shows the range, change from 5.8% to 5.7%, reading guide and link to glucose.](docs/readme/family-reader.png)
 
 **Read the report line by line.** Choose a marked result on the page or search the list of
 saved results. Check its [history](docs/readme/family-open.png) and [original text](docs/readme/family-page.png).
@@ -152,6 +153,8 @@ Look up medicine labels locally and ask a pharmacist about possible interactions
 Never start, stop or change a medicine based on a Haven answer.
 
 ## Two ways to explore your own history
+
+![Haven compares 26 pairs of matching weekdays in Elena’s fictional Apple Health data. After more steps, sleep was longer in 14 pairs, shorter in 11 and unchanged in one.](docs/readme/family-patterns.png)
 
 - **Health → Changes** compares the latest results since a visit with earlier readings. Open a result for its sources and save a question. The span of earlier values describes your history. It does not set a medical target.
 - **Health → Patterns** pairs the same weekday one week apart to explore steps, sleep and resting pulse from Apple Health. Try four, eight or twelve weeks. Inspect the dates that run counter to a pattern before taking a question to your next visit. The comparison cannot establish cause.
