@@ -27,6 +27,32 @@ def has_swiftc() -> bool:
     return subprocess.run(["xcrun", "--find", "swiftc"], capture_output=True).returncode == 0
 
 
+def test_runtime_only_skips_all_app_writes(tmp_path: Path):
+    """Use a stub runtime, and fail if either app builder is called."""
+    installer = (MACOS.parent / "install.sh").read_text()
+    functions, entry, _ = installer.rpartition('\nmain "$@"')
+    assert entry
+    script = functions + """
+check_platform() { :; }
+check_disk() { :; }
+ensure_uv() { :; }
+fetch_code() { :; }
+sync_python() { :; }
+ensure_llama() { :; }
+get_references() { :; }
+get_models() { :; }
+build_app() { exit 81; }
+build_docread() { exit 82; }
+main --runtime-only --no-models
+"""
+    home, apps = tmp_path / "test home", tmp_path / "Apps"
+    env = {**os.environ, "HAVEN_HOME": str(home), "HAVEN_APP_DIR": str(apps)}
+    run = subprocess.run(["/bin/bash"], input=script, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert (home / "bin/haven").is_file() and not apps.exists()
+    assert "--runtime-only" in run.stderr
+
+
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_script_is_valid_bash_and_executable(script: str) -> None:
     path = MACOS / script

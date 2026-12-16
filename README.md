@@ -40,7 +40,8 @@ Start with records, charts and the offline test library. You can add local medic
 during setup or later in Settings. No account, API key or subscription is required.
 
 - With a compatible Swift toolchain, the installer builds a native Mac app with iPhone transfers and a folder picker. Otherwise it opens the same local interface in your browser. Some document features require newer macOS versions or developer tools.
-- The app is signed locally and has no Apple notarization. The installer uses `~/Library/Application Support/Haven` and requires internet access for downloads. Allow time and space for them.
+- The source installer builds and signs the app locally. Source builds have no Apple notarization. If you already have the [Developer ID build](macos/README.md#updating-a-developer-id-build), add `--runtime-only` to update the local service and interface without replacing the app.
+- The installer uses `~/Library/Application Support/Haven` and requires internet access for downloads. Allow time and space for them.
 - To update, back up your vault, quit Haven and run the command again. The [uninstaller](uninstall.sh) can keep or remove your records.
 
 ## Ask a question

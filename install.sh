@@ -2,7 +2,7 @@
 # haven. installer for Apple-silicon Macs.
 #
 #   curl -fsSL https://raw.githubusercontent.com/OjasMor/haven-health/main/install.sh | bash -s -- --no-models
-#   bash install.sh [--lite] [--small] [--no-models] [--quality q4|q8|best]
+#   bash install.sh [--lite] [--small] [--no-models] [--runtime-only] [--quality q4|q8|best]
 #
 # Works on a Mac with nothing preinstalled: no Homebrew, Python, Node or Xcode needed. It
 # installs everything into ~/Library/Application Support/Haven and the app into
@@ -12,6 +12,7 @@
 #   --lite            never offer the optional lighter version (main model and helpers only)
 #   --small           use the small version even on a big Mac
 #   --no-models       use records first and choose a medical model in the app later
+#   --runtime-only    update the local service and interface without touching Haven.app
 #   --quality LEVEL   select a 26B model (q4, q8, best). Use --small for compact E4B
 #
 # Environment
@@ -24,9 +25,7 @@
 #   HAVEN_SKIP_REFERENCES=1    don't fetch the public reference texts (MedlinePlus, FDA labels)
 #   HAVEN_SKIP_MEDICINES=1     don't fetch the medicine reference only
 #
-# Gatekeeper: files fetched with curl carry no quarantine flag, and the app is signed
-# ad hoc on this Mac (codesign -s -), so macOS opens it without the "unidentified
-# developer" prompt. Nothing here is notarised; read the script before you run it.
+# Source builds are signed locally. A matching Developer ID app is kept intact.
 
 set -euo pipefail
 
@@ -60,11 +59,11 @@ ok()   { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$*" >&2; }
 warn() { printf '  %s!%s %s\n' "$YELLOW" "$RESET" "$*" >&2; }
 die()  { printf '\n%sHaven could not be installed:%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 
-usage() { sed -n '2,25p' "${BASH_SOURCE[0]:-install.sh}" 2>/dev/null | sed 's/^# \{0,1\}//' >&2 || true; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]:-install.sh}" 2>/dev/null | sed 's/^# \{0,1\}//' >&2 || true; }
 
 # ------------------------------------------------------------------ arguments
 
-LITE=0; SMALL=0; NO_MODELS=0; QUALITY=""
+LITE=0; SMALL=0; NO_MODELS=0; RUNTIME_ONLY=0; QUALITY=""
 
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -72,6 +71,7 @@ parse_args() {
       --lite) LITE=1 ;;
       --small) SMALL=1 ;;
       --no-models) NO_MODELS=1 ;;
+      --runtime-only) RUNTIME_ONLY=1 ;;
       --quality)
         [ $# -ge 2 ] || die "--quality needs q4, q8 or best."
         QUALITY="$2"; shift ;;
@@ -366,6 +366,17 @@ has_swift() {
 build_app() {
   local out="$CACHE/app-build" builder="" dest
   local flags
+  dest="$(apps_dir)"
+  # A local rebuild would remove the Developer ID signature and HTTPS entitlement.
+  # Match the designated requirement of the distribution build, not just its name.
+  if [ -d "$dest/$APP_NAME.app" ] && /usr/bin/codesign --verify --strict \
+      -R='anchor apple generic and identifier "org.haven.mac" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "67C27UZ7SN"' \
+      "$dest/$APP_NAME.app" 2>/dev/null; then
+    APP_PATH="$dest/$APP_NAME.app"
+    APP_BUILDER="native"
+    ok "Kept your Developer ID signed app at $APP_PATH"
+    return
+  fi
   rm -rf "$out"
   mkdir -p "$out"
   flags=(--out "$out" --launcher "$BIN/haven")  # macos/build.sh and make-fallback-app.sh
@@ -386,7 +397,6 @@ build_app() {
     warn "Haven.app was not built on this Mac. Start Haven with: \"$BIN/haven\" serve"
     return
   fi
-  dest="$(apps_dir)"
   rm -rf "$dest/$APP_NAME.app"
   ditto "$out/$APP_NAME.app" "$dest/$APP_NAME.app"
   xattr -cr "$dest/$APP_NAME.app" 2>/dev/null || true
@@ -477,9 +487,13 @@ main() {
   step "Getting the reference texts"
   get_references
 
-  step "Installing the app"
-  build_app
-  build_docread
+  if [ "$RUNTIME_ONLY" = 1 ]; then
+    ok "Left Haven.app unchanged (--runtime-only)"
+  else
+    step "Installing the app"
+    build_app
+    build_docread
+  fi
 
   step "Getting Haven ready"
   get_models
@@ -487,8 +501,12 @@ main() {
   step "Done"
   say "  Haven lives in: $HAVEN_HOME"
   [ -n "$APP_PATH" ] && say "  Open it from:   $APP_PATH"
-  [ -z "$APP_PATH" ] && say "  Start it with:  \"$BIN/haven\" serve"
-  say "  Update:         run this installer again"
+  if [ "$RUNTIME_ONLY" = 1 ]; then
+    say "  Open your existing Haven.app. For future server updates, include --runtime-only."
+  else
+    [ -z "$APP_PATH" ] && say "  Start it with:  \"$BIN/haven\" serve"
+    say "  Update:         run this installer again"
+  fi
   local un="bash $(printf '%q' "$APP_CODE/uninstall.sh")"
   [ -n "${HAVEN_APP_DIR:-}" ] && un="HAVEN_APP_DIR=$(printf '%q' "$HAVEN_APP_DIR") $un"
   say "  Uninstall:      $un"

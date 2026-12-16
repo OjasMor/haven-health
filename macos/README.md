@@ -21,7 +21,15 @@ that file afterwards the signature breaks, so rebuild instead.
 
 For [HTTPS portal testing](../docs/provider-access.md) use Xcode with the macOS 26 SDK, XcodeGen, Python 3 and a development team authorized to provision `org.haven.mac` with Associated Domains. Sign in to the team in Xcode. Register the test Mac with that team [in Apple Developer](https://developer.apple.com/help/account/devices/register-a-single-device/) before requesting the profile. The build script does not register hardware. From the repo root, set `DEVELOPMENT_TEAM` to the team ID and run `macos/build-portal.sh --provision`. The flag allows Xcode to update signing resources. Omit it for an existing profile. The generated Xcode project and signed app stay local.
 
-The script verifies the signature, embedded profile presence, signed domain entitlement and identifier against the association file. Test with an isolated server and fictional patient before any rollout. The normal source installer signs locally and will remove these entitlements if used on the signed app. Distribute a separately signed and notarized build with an appropriate [Developer ID profile](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) for public use outside the App Store.
+The script verifies the signature, embedded profile presence, signed domain entitlement and identifier against the association file. Test with an isolated server and fictional patient before any rollout. Keep development copies outside the source installer's destination. For distribution outside the App Store, use a separate signed and notarized build with a [Developer ID profile](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/).
+
+## Updating a Developer ID build
+
+The notarized Mac bundle contains the shell and document reader. It starts the local service from `~/Library/Application Support/Haven/bin/haven`. A matching runtime supplies the service and web interface. Keep a backup of the vault and quit Haven before updating.
+
+From a matching source checkout that includes this option, run `bash install.sh --runtime-only --no-models`. This leaves all app bundles untouched. Open the signed app after setup. Update the app itself with a newer verified bundle when one is available.
+
+The ordinary installer also preserves a matching Haven Developer ID signature at its destination. Other builds, including Apple Development test builds, still follow the source installation path. Check for duplicate copies if macOS opens a different build. A valid signature alone does not enable a live health system.
 
 ### Duplicate copies of Haven
 
