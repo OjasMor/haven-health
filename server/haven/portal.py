@@ -32,6 +32,16 @@ ID = re.compile(r"[a-zA-Z0-9.-]{1,64}")
 EPIC_ID = re.compile(r"[a-zA-Z0-9.-]{1,1024}")
 
 
+def _same_fhir_url(actual: str, expected: str) -> bool:
+    """Fold only the ASCII host of a pinned HTTPS URL. Keep path and IDs exact."""
+    if not isinstance(actual, str) or not actual.startswith("https://"):
+        return False
+    host, slash, path = actual.removeprefix("https://").partition("/")
+    origin = url.urlsplit(expected)
+    return (host.isascii() and host.lower() == origin.netloc.lower()
+            and slash + path == origin.path)
+
+
 @dataclass(frozen=True)
 class Portal:
     id: str
@@ -60,8 +70,9 @@ class Portal:
         if self.issuer is not None:
             endpoints.append(self.issuer)
         if self.epic_registration is not None:
-            if (not self.offline or url.urlsplit(self.epic_registration).netloc != url.urlsplit(self.token).netloc
-                    or self.epic_registration in endpoints):
+            authority = url.urlsplit(self.epic_registration).netloc
+            if (not self.offline or authority.lower() != url.urlsplit(self.token).netloc.lower()
+                    or any(_same_fhir_url(self.epic_registration, endpoint) for endpoint in endpoints)):
                 raise ValueError
             endpoints.append(self.epic_registration)
         for endpoint in endpoints:
@@ -213,7 +224,7 @@ async def labs(p, patient, access, member, check):
     warning = False
     while page:
         check()
-        if (page in seen or len(seen) >= 40 or page.split("?", 1)[0] != search
+        if (page in seen or len(seen) >= 40 or not _same_fhir_url(page.split("?", 1)[0], search)
                 or "#" in page or "\\" in page or len(page) > 8192):
             raise ValueError
         seen.add(page)
@@ -229,8 +240,10 @@ async def labs(p, patient, access, member, check):
                     raise ValueError
                 warning = warning or "warning" in severities
                 continue
-            if (r["resourceType"] != "Observation" or not p.valid_id(r["id"])
-                    or r["subject"]["reference"] not in (f"Patient/{patient}", f"{p.fhir}/Patient/{patient}")):
+            if r["resourceType"] != "Observation" or not p.valid_id(r["id"]):
+                raise Reconnect
+            subject = r["subject"]["reference"]
+            if subject != f"Patient/{patient}" and not _same_fhir_url(subject, f"{p.fhir}/Patient/{patient}"):
                 raise Reconnect
             if r.get("status") != "final" or r.get("modifierExtension") or r.get("contained"):
                 skipped += 1

@@ -122,9 +122,39 @@ async def test_authentication_and_refresh(connection, monkeypatch, caplog):
         await c.aclose()
 
 
+async def test_fhir_host_case_in_absolute_references_and_page_links(connection, monkeypatch):
+    c, mid, _ = connection
+    # A directory and the site's own links can use different DNS casing.
+    p = portal.Portal(**{**REG, "fhir": "https://API.EXAMPLE.ORG/Region_1/FHIR/R4"})
+    c.portals[p.id] = p
+    base = "https://api.example.org/Region_1/FHIR/R4"
+    next_link = base + "/Observation?cursor=AbC"
+    pages = [bundle(base + "/Patient/p1", link=[dict(relation="next", url=next_link)]), bundle()]
+    pages[1]["entry"][0]["resource"]["id"] = "o2"
+    pages[1]["entry"][0]["resource"]["effectiveDateTime"] = "2025-02-01"
+    hits = []
+
+    async def read(endpoint, access):
+        hits.append(endpoint)
+        return pages[len(hits) - 1]
+
+    monkeypatch.setattr(portal, "read", read)
+    c.save(mid, p.id, dict(patient="p1", session="s", config=p.fingerprint))
+    await c.sync(mid, p, access="ephemeral")
+    assert len(hits) == 2 and hits[1] == next_link
+    assert not c.status(mid)["portals"][0]["error"]
+    assert len(c.vault.member_records(mid)) == 2
+
+
 @pytest.mark.parametrize("page", [
     bundle("Patient/other"), bundle(link=[dict(relation="next", url="https://other.example.org/Observation")]),
     bundle(link=[dict(relation="next", url="https://api.example.org/fhir/Patient")]),
+    bundle("https://API.EXAMPLE.ORG/fhir/Patient/P1"),
+    bundle("https://API.EXAMPLE.ORG/FHIR/Patient/p1"),
+    bundle(link=[dict(relation="next", url="https://API.EXAMPLE.ORG/FHIR/Observation")]),
+    bundle(link=[dict(relation="next", url="https://API.EXAMPLE.ORG:444/fhir/Observation")]),
+    bundle(link=[dict(relation="next", url="https://someone@API.EXAMPLE.ORG/fhir/Observation")]),
+    bundle(link=[dict(relation="next", url="https://API.EXAMPLE.ORG.other.example/fhir/Observation")]),
 ])
 async def test_wrong_patient_or_untrusted_page(connection, monkeypatch, page):
     c, mid, p = connection
@@ -252,12 +282,15 @@ async def test_search_notice_is_not_a_skipped_lab(connection, monkeypatch, sever
 def test_epic_registration_is_pinned():
     registration = "https://login.example.org/register"
     for bad in ("http://login.example.org/register", "https://other.example.org/register",
-                REG["token"], registration + "#foo", registration + "/../other"):
+                REG["token"], "https://LOGIN.EXAMPLE.ORG/token", "https://LOGIN.EXAMPLE.ORG/authorize",
+                registration + "#foo", registration + "/../other"):
         with pytest.raises(ValueError):
             portal.Portal(**REG, epic_registration=bad)
     with pytest.raises(ValueError):
         portal.Portal(**{**REG, "offline": False}, epic_registration=registration)
     p = portal.Portal(**REG, epic_registration=registration)
+    mixed = portal.Portal(**REG, epic_registration="https://LOGIN.EXAMPLE.ORG/register")
+    assert mixed.epic_registration == "https://LOGIN.EXAMPLE.ORG/register"
     ordinary = portal.Portal(**REG)
     assert p.fingerprint != ordinary.fingerprint
     assert p.valid_id("a" * 160) and not ordinary.valid_id("a" * 160)
