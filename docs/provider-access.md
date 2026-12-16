@@ -27,12 +27,12 @@ Sign in to [Epic on FHIR → Build Apps](https://fhir.epic.com/Developer/Apps) a
 | Audience and launch | Patients, standalone native application, SMART on FHIR R4 |
 | Authorization | Public registrant, SMART v1 scopes, code flow with PKCE S256, no embedded client secret |
 | Patient APIs | Patient.Read (Demographics) (R4) and Observation.Search (Labs) (R4) |
-| Test redirect URI | `http://127.0.0.1:48763/callback/epic-test` |
+| Test redirect URI | `https://haven-health-connect.vercel.app/callback/epic-test` for the signed Haven build. Other publishers must use their own associated host. |
 | Persistent access | Can Register Dynamic Clients, JWT Bearer Grant Type |
 | Automatic Client Distribution | USCDI v3 where eligible |
 | Status | Save, review the draft, then Save & Ready for Sandbox. Leave production unchecked. |
 
-Epic assigns separate IDs. Use only the **non-production public client ID** with the test endpoints. Keep this loopback registration for sandbox testing. [Epic’s app setup guide](https://fhir.epic.com/Documentation?docId=appfhirversion) allows up to an hour for changes to appear in the sandbox. Check the R4 metadata with the non-production ID in the Epic-Client-ID header. Confirm the authorize, token and register URLs before connecting. A public metadata response by itself does not prove the app is enabled.
+Epic assigns separate IDs. Use only the **non-production public client ID** with the test endpoints. [Epic’s app setup guide](https://fhir.epic.com/Documentation?docId=appfhirversion) allows up to an hour for changes to appear in the sandbox. Check the R4 metadata with the non-production ID in the Epic-Client-ID header. Confirm the authorize, token and register URLs before connecting. A public metadata response by itself does not prove the app is enabled.
 
 ### 2. Test without patient data
 
@@ -42,7 +42,8 @@ Use an isolated development installation and fictional profiles. For a local ove
 [
   {
     "id": "epic-test",
-    "name": "Epic test patients",
+    "name": "Epic sandbox · Test patients",
+    "callback_host": "haven-health-connect.vercel.app",
     "client_id": "REPLACE_WITH_NONPRODUCTION_ID",
     "fhir": "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4",
     "authorize": "https://fhir.epic.com/interconnect-fhir-oauth/oauth2/authorize",
@@ -54,7 +55,9 @@ Use an isolated development installation and fictional profiles. For a local ove
 ]
 ```
 
-Use a [fictional test patient from Epic’s sandbox](https://fhir.epic.com/Documentation?docId=fhir). In Epic’s consent screen, “Other Data” can cover dynamic client registration. Check the individual resources before approving. For this configuration the expected three are registration, R4 Patient.Read (Demographics) and R4 Observation.Search (Labs).
+Use a [fictional test patient from Epic’s sandbox](https://fhir.epic.com/Documentation?docId=testpatients). In Epic’s consent screen, “Other Data” can cover dynamic client registration. Check the individual resources before approving. For this configuration the expected three are registration, R4 Patient.Read (Demographics) and R4 Observation.Search (Labs).
+
+Haven’s registration has only HTTPS returns. A developer testing an unsigned build with a separate sandbox registration can omit `callback_host` and register `http://127.0.0.1:48763/callback/epic-test` for that test only.
 
 The sandbox check exercised Epic’s authorization code exchange, per-device registration, patient matching and a lab search. Both a numeric and a text result imported. A forced repeat using a fresh JWT added no duplicates. The search also returned a processing warning. Haven shows provider warnings separately from the number of skipped observations and stops the import on errors. This test used a disposable vault and no production registration.
 
@@ -66,10 +69,10 @@ The signed Mac build also passed an end-to-end sandbox test with Apple's [HTTPS 
 
 To repeat on macOS 14.4 or later, use these steps.
 
-1. In the Epic sandbox draft add `https://haven-health-connect.vercel.app/callback/epic-test` as a second endpoint URI. Keep the existing loopback address for the original test. Save for sandbox only.
+1. Check that the exact HTTPS return for the test object is registered. Haven verified both `/callback/epic-test` and `/callback/portal-01` against the sandbox. The latter used the notarized Developer ID build. The path alone never selects a real provider.
 2. Publish just [the static callback site](../deploy/epic-return/) to the dedicated host. Check that [the origin](https://haven-health-connect.vercel.app/.well-known/apple-app-site-association) and [Apple’s CDN](https://app-site-association.cdn-apple.com/a/v1/haven-health-connect.vercel.app) both return JSON with the signed app’s full identifier in `webcredentials.apps`. For a different publisher, replace the host, entitlement, association and Epic URIs together.
-3. Follow the [signed Mac build instructions](../macos/README.md#signed-provider-development-build). Add `"callback_host": "haven-health-connect.vercel.app"` to the test object above in a disposable vault. Reconnect after changing a registered address. A local build without the entitlement offers file import instead.
-4. Use a test patient and compare the results with the loopback test. Leave the profile unlocked through a scheduled check. The open connection card reads local status when the window regains focus and every 30 seconds while visible. These reads do not trigger provider requests.
+3. Follow the [signed Mac build instructions](../macos/README.md#signed-provider-development-build). Use the test object above in a disposable vault. Reconnect after changing a registered address. A local build without the entitlement offers file import instead.
+4. Compare the imported results with the fictional patient’s chart. Leave the profile unlocked through a scheduled check. The open connection card reads local status when the window regains focus and every 30 seconds while visible. These reads do not trigger provider requests.
 5. Check that cancellation, locking and an expired sign-in all require starting over. Verify that no code is passed through the web interface. On an unsupported browser the static page should tell the patient to close it. Never ask them to copy a callback URL.
 
 ### 4. Activate real patient access
