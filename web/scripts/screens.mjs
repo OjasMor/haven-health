@@ -61,7 +61,7 @@ const SHOTS = [
     await p.getByRole("button", { name: "Continue" }).first().click();
     await p.waitForTimeout(300);
     await p.getByRole("button", { name: /Continue with just me/ }).click();
-    await p.getByRole("button", { name: "Start download" }).click();
+    await p.getByRole("button", { name: "Download", exact: true }).click();
     await p.waitForTimeout(1500);
   }],
   ["05-welcome-records", "fresh", "#/", async (p) => {
@@ -72,7 +72,8 @@ const SHOTS = [
     await p.getByRole("button", { name: "Continue" }).first().click();
     await p.waitForTimeout(300);
     await p.getByRole("button", { name: /Continue with just me/ }).click();
-    await p.getByRole("button", { name: "Continue", exact: true }).click();
+    await p.getByRole("button", { name: "Download", exact: true }).click();
+    await p.getByRole("heading", { name: "Add your first records" }).waitFor();
   }],
   ["10-today", "full", "#/today"],
   ["11-today-below", "full", "#/today", async (p) => { await p.evaluate(() => document.querySelector(".main")?.scrollTo(0, 820)); }],

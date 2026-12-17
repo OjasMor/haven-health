@@ -11,7 +11,7 @@
 # Options
 #   --lite            never offer the optional lighter version (main model and helpers only)
 #   --small           use the small version even on a big Mac
-#   --no-models       use records first and choose a medical model in the app later
+#   --no-models       defer the required model download until setup in the app
 #   --runtime-only    update the local service and interface without touching Haven.app
 #   --quality LEVEL   select a 26B model (q4, q8, best). Use --small for compact E4B
 #
@@ -451,7 +451,7 @@ get_models() {
   # Sizes are printed before anything downloads; optional extras are only offered (L9).
   if [ "$NO_MODELS" = 1 ]; then
     "$VENV/bin/python" -m haven.runtime "${args[@]}" --record-only </dev/null || true
-    say "  Skipped (--no-models). Haven will offer the download when it first opens."
+    say "  Skipped (--no-models). Haven will check for missing models during setup."
     MODELS_OK=0
     return
   fi

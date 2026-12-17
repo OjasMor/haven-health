@@ -1,10 +1,11 @@
-// Add a record: a big drop zone, guides for each place records come from, progress for
+// Add a record: a searchable directory and file drop area, progress for
 // each import, and the review of items Haven read from a document.
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type DragEvent } from "react";
 import { api, previewUrl } from "../api/client";
-import type { FileRef, HealthRecord, Import, RecordPatch } from "../api/types";
+import type { FileRef, HealthRecord, Import, Member, RecordPatch } from "../api/types";
 import { useApp } from "../app/state";
+import { SourceMark } from "../components/SourceMark";
 import { Portals } from "../components/Portals";
 import { LabEntry } from "../components/LabEntry";
 import { AppleHealthStep } from "../components/AppleHealthArt";
@@ -14,7 +15,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { DocumentViewer, ReadReportButton } from "../components/DocumentViewer";
 import { Thumb } from "../components/Panel";
 import { Button, EmptyState, ErrorNote, IconButton, Loading, Notice, PageHeader, Progress, Select, Sheet, TextInput, Working } from "../components/ui";
-import { GUIDES, type Guide } from "../lib/guides";
+import { GUIDES, matchesSource, type Guide } from "../lib/guides";
 import { QuickAddRow, num, unusualValue } from "../components/QuickAdd";
 import { firstName, longDate, plural, possessive, rangeText, relativeDay, present, recordValue, isoDate, today, frequencyWords } from "../lib/format";
 import { whoseRecords as whoseRecordsLabel } from "../components/Attach";
@@ -793,29 +794,16 @@ export function ImportList({ compact, defaultMember }: { compact?: boolean; defa
 
 // ---------------------------------------------------------------- drop zone
 
-export function DropZone({
-  memberId: initial,
-  compact,
-  onImported,
-  onMemberChange,
-}: {
+export function DropZone({ memberId, onImported }: {
   memberId: string | null;
-  compact?: boolean;
   onImported?: (n: number) => void;
-  onMemberChange?: (id: string | null) => void;
 }) {
-  const { members, toast } = useApp();
-  const [memberId, setMemberIdState] = useState<string | null>(initial);
-  const setMemberId = (id: string | null) => {
-    setMemberIdState(id);
-    onMemberChange?.(id);
-  };
+  const { toast } = useApp();
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<RefusedPath[]>([]);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => setMemberIdState(initial), [initial]);
 
   const send = async (files: File[]) => {
     if (!files.length) return;
@@ -850,7 +838,7 @@ export function DropZone({
   };
 
   return (
-    <div className={`dropzone-wrap${compact ? " is-compact" : ""}`}>
+    <div className="dropzone-wrap">
       <div
         className={`dropzone${over ? " is-over" : ""}`}
         onDragOver={(e) => {
@@ -860,32 +848,16 @@ export function DropZone({
         onDragLeave={() => setOver(false)}
         onDrop={onDrop}
       >
-        <span className="dropzone-icon" aria-hidden="true">
-          <Icon name="upload" size={26} />
-        </span>
-        <p className="dropzone-title">{over ? "Let go to add" : "Drop a report or export here"}</p>
-        <p className="dropzone-sub">
-          PDFs, photos, lab spreadsheets, HL7 reports, patient portal downloads and Apple Health exports.
-          {hasShell() ? " You can also add folders and ZIP files." : " ZIP files work here too. Use the Mac app for folders and imaging CDs."}
-        </p>
-        <Button variant="primary" onClick={choose} busy={busy}>
+        <Icon name="upload" size={20} />
+        <div>
+          <strong>{over ? "Drop to add" : "Bring in a report"}</strong>
+          <p className="soft small">Drop a PDF, photo, spreadsheet{hasShell() ? ", folder" : ""} or ZIP here.</p>
+        </div>
+        <Button variant="secondary" size="sm" onClick={choose} busy={busy}>
           Choose files
         </Button>
         <input ref={input} type="file" multiple hidden onChange={(e) => { void send(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
       </div>
-      {members.length > 1 && !compact ? (
-        <div className="dropzone-who">
-          <label htmlFor="drop-who">These records are for</label>
-          <Select id="drop-who" value={memberId ?? ""} onChange={(e) => setMemberId(e.target.value || null)}>
-            <option value="">Match the name in the file</option>
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-      ) : null}
       {error ? <Notice>{error}</Notice> : null}
       {refused.length ? (
         <section className="waiting refused" aria-label="Not added">
@@ -910,11 +882,41 @@ export function DropZone({
 
 // ---------------------------------------------------------------- guides
 
-function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => void }) {
+const kaiserSummary = "https://healthy.kaiserpermanente.org/secure/medical-record/health-summary";
+
+function KaiserSummary({ memberId, onImported }: { memberId: string | null; onImported: (n: number) => void }) {
+  const [notice, setNotice] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(kaiserSummary);
+      setNotice("Copied. Paste the address into your browser and sign in with Kaiser.");
+    } catch {
+      setNotice("Select the address above and copy it into your browser.");
+    }
+  };
+  return (
+    <div className="portal-guide">
+      <h3>Get your Kaiser health summary</h3>
+      <p>Open this page in your browser and choose Download My Data. Keep the ZIP closed.</p>
+      <p className="summary-address small">{kaiserSummary}</p>
+      <Button size="sm" onClick={copy}>Copy address</Button>
+      {notice && <p role="status" className="small">{notice}</p>}
+      <DropZone memberId={memberId} onImported={onImported} />
+    </div>
+  );
+}
+
+function GuideSheet({ guide, onClose, memberId, onImported }: {
+  guide: Guide | null; onClose: () => void; memberId: string | null; onImported?: (n: number) => void;
+}) {
   return (
     <Sheet open={!!guide} onClose={onClose} title={guide ? `From ${guide.title}` : ""} subtitle={guide?.short} wide={!!guide?.illustrated}>
       {guide ? (
         <div className="guide">
+          {guide.id === "kaiser" && <KaiserSummary memberId={memberId} onImported={n => {
+            onImported?.(n);
+            onClose();
+          }} />}
           <p className="guide-gets">
             <strong>You end up with</strong>
             {guide.gets}
@@ -964,27 +966,44 @@ function GuideSheet({ guide, onClose }: { guide: Guide | null; onClose: () => vo
   );
 }
 
-export function SourceGuides({ compact }: { compact?: boolean }) {
+const featured = ["kaiser", "mychart", "quest", "labcorp", "apple-health", "android"];
+const sources = [
+  ...featured.map(id => GUIDES.find(g => g.id === id)!),
+  ...GUIDES.filter(g => !featured.includes(g.id)),
+];
+
+export function SourceGuides({ member, onConnected, onImported }: {
+  member?: Member; onConnected?: () => void; onImported?: (n: number) => void;
+}) {
+  const { status } = useApp();
   const [open, setOpen] = useState<Guide | null>(null);
   const [search, filter] = useState("");
-  const list = compact ? GUIDES.filter((g) => ["apple-health", "mychart", "quest", "paper"].includes(g.id)) : GUIDES.filter(g =>
-    [g.title, g.short, g.id, g.id === "mychart" ? "Epic" : "", g.id === "oracle" ? "Cerner" : ""]
-      .join(" ").toLowerCase().includes(search.trim().toLowerCase()));
+  const [expanded, setExpanded] = useState(false);
+  const query = search.trim();
+  const list = query ? sources.filter(g => matchesSource(query, g.id, g.title, g.short)) :
+    expanded ? sources : sources.slice(0, featured.length);
   return (
     <section className="guides" aria-label="Where to find your records">
       <div className="guide-search">
-        <h2 className="group-title">{compact ? "Where to find your records" : "How to get your records"}</h2>
-        {!compact && <TextInput type="search" id="guide-search" aria-label="Find a portal or file type"
-          placeholder="Search for MyChart, Quest, PDF…" value={search} onChange={e => filter(e.target.value)} />}
+        <Icon name="search" size={20} />
+        <TextInput type="search" id="guide-search" aria-label="Find a portal or file type"
+          placeholder="Search hospitals, labs, apps or file types" value={search} onChange={e => filter(e.target.value)} />
       </div>
-      {!list.length && <p role="status">No matching guide. Look for Download or Export in your patient portal, or ask your clinic for a PDF or FHIR file.</p>}
-      <ul className={`guide-tiles${compact ? " is-compact" : ""}`}>
-        {list.map((g) => (
+      {member && (!member.locked || member.unlocked) && !status.sample && hasShell() &&
+        <Portals key={member.id} member={member} query={query} onConnected={onConnected}
+          openKaiser={() => setOpen(sources.find(g => g.id === "kaiser")!)} />}
+      <div className="source-heading">
+        <h2 className="group-title">Download guides</h2>
+        {!query && <button type="button" className="trend-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show fewer" : `Show all ${sources.length}`}
+        </button>}
+      </div>
+      {!list.length && <p role="status">No matching guide. Try MyChart or ask your clinic for a PDF or FHIR file.</p>}
+      <ul className="guide-tiles">
+        {list.map(g => (
           <li key={g.id}>
             <button type="button" className="guide-tile" onClick={() => setOpen(g)}>
-              <span className="guide-tile-icon" aria-hidden="true">
-                <Icon name={g.icon} size={20} />
-              </span>
+              <SourceMark id={g.id} icon={g.icon} />
               <span className="guide-tile-text">
                 <strong>{g.title}</strong>
                 <span className="soft small">{g.short}</span>
@@ -994,7 +1013,7 @@ export function SourceGuides({ compact }: { compact?: boolean }) {
           </li>
         ))}
       </ul>
-      <GuideSheet guide={open} onClose={() => setOpen(null)} />
+      <GuideSheet guide={open} onClose={() => setOpen(null)} memberId={member?.id ?? null} onImported={onImported} />
     </section>
   );
 }
@@ -2236,31 +2255,28 @@ function AddRecordPage({ initial }: { initial: string | null }) {
   const { members, status } = useApp();
   const [memberId, setMemberId] = useState<string | null>(initial);
   const person = members.find(m => m.id === memberId) ?? (!memberId && members.length === 1 ? members[0] : undefined);
-  const [guide, openGuide] = useState<Guide | null>(null);
   return (
     <div className="page add-record">
       <PageHeader title="Add a record" actions={members.length ? <LabEntry memberId={memberId} label="Type or paste lab results" /> : null}>
-        Files are read on this Mac. Add records for one person at a time.
+        Find your provider or add a file for one person at a time.
       </PageHeader>
       <WaitingFiles memberId={memberId} />
-      <DropZone memberId={initial} onMemberChange={setMemberId} />
-      <div className="record-paths">
-        <button className="trend-link" onClick={() => document.getElementById("guide-search")?.focus()}>
-          <Icon name="portal" size={17} />Find my portal’s download guide
-        </button>
-        <button className="trend-link" onClick={() => openGuide(GUIDES.find(g => g.id === "apple-health")!)}>
-          <Icon name="apple" size={17} />Get clinic records through Apple Health
-        </button>
-      </div>
-      {guide && <GuideSheet guide={guide} onClose={() => openGuide(null)} />}
+      {members.length > 1 && (
+        <div className="dropzone-who">
+          <label htmlFor="drop-who">These records are for</label>
+          <Select id="drop-who" value={memberId ?? ""} onChange={e => setMemberId(e.target.value || null)}>
+            <option value="">Match the name in the file</option>
+            {members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </Select>
+        </div>
+      )}
       {!person && members.length > 1 && !status.sample && hasShell() &&
         <p className="soft small">Select a person above to see available connections.</p>}
-      {person && (!person.locked || person.unlocked) && !status.sample && hasShell() &&
-        <Portals key={person.id} member={person} />}
+      <SourceGuides member={person} />
+      <DropZone memberId={memberId} />
       <LocalConnections memberId={memberId} />
       <ImportList defaultMember={memberId} />
       <QuickAddRow memberId={memberId} />
-      <SourceGuides />
     </div>
   );
 }

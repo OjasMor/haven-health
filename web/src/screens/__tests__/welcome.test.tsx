@@ -32,52 +32,64 @@ describe("Welcome with a family already there", () => {
 });
 
 describe("Model setup", () => {
-  const compact = "medgemma-2-e4b-q4_k_m";
-  const setup = async (defaultId = "large", fail = false) => {
-    let preferred = defaultId;
-    const calls = fakeServer([member("m1", "Elena Rivera", "Me")], (c) => {
-      if (c.path === "/api/settings" && c.method === "PUT") {
-        if (fail) return Response.json({ error: { code: "bad_request", message: "Try again." } }, { status: 400 });
-        preferred = (c.body as { doctor_model: string }).doctor_model;
-        return Response.json(c.body);
+  async function setup(ready: string[] = [], fail = false) {
+    const onDone = vi.fn();
+    const calls = fakeServer([member("m1", "Elena Rivera", "Me")], c => {
+      if (c.path === "/api/models") {
+        if (fail) return Response.json({}, { status: 500 });
+        return Response.json([
+          { role: "doctor", id: "large", name: "MedGemma 2 26B", size_gb: 27.7, recommended: true },
+          { role: "doctor", id: "other", name: "MedGemma 2 E4B", size_gb: 6.2, recommended: false },
+          { role: "specialist", id: "helper", name: "Specialist", size_gb: 0.6, recommended: true },
+        ].map(m => ({ ...m, state: ready.includes(m.id) ? "ready" : "missing", progress: 0 })));
       }
-      const missing = { state: "missing", progress: 0, optional_followup: false };
-      if (c.path === "/api/models") return Response.json([
-        { ...missing, role: "doctor", id: "large", name: "MedGemma 2 26B", size_gb: 27.7, recommended: preferred === "large" },
-        { ...missing, role: "doctor", id: compact, name: "MedGemma 2 E4B", size_gb: 6.2, recommended: preferred === compact },
-        { ...missing, role: "specialist", id: "helper", name: "Specialist", size_gb: 0.6, recommended: true },
-      ]);
+      if (c.path.endsWith("/download")) {
+        ready.push(c.path.split("/")[3]!);
+        return Response.json({});
+      }
+      if (c.path === "/api/onboarding") return Response.json({ error: { code: "models_required", message: "Try again." } }, { status: 409 });
       return undefined;
     });
-    const { el } = await mount(<Welcome onDone={() => {}} />, { ...STATUS, ready: false, onboarding_done: false });
-    return { el, writes: () => calls.filter(c => c.method !== "GET") };
-  };
+    const { el } = await mount(<Welcome onDone={onDone} />, { ...STATUS, ready: false, onboarding_done: false });
+    return { el, onDone, writes: () => calls.filter(c => c.method !== "GET").map(c => c.path) };
+  }
 
-  it("previews both totals and only starts the selected version and helpers after consent", async () => {
+  it("offers one download, lists missing models and waits before opening records", async () => {
     const { el, writes } = await setup();
-    const choices = el.querySelectorAll<HTMLInputElement>(".ready-models input");
-    expect(el.textContent).toContain("28.3 GB");
-    expect(el.textContent).toContain("6.8 GB");
-    await click(choices[1]!);
-    expect(el.querySelector(".ready-foot")?.textContent).toContain("6.8 GB");
-    expect(writes()).toHaveLength(0);
-    await click(button(el, "Start download"));
-    expect(writes().map(c => c.path)).toEqual(["/api/settings", "/api/models/" + compact + "/download", "/api/models/helper/download"]);
-    expect(writes()[0]?.body).toMatchObject({ doctor_model: compact });
+    expect(el.textContent).toContain("MedGemma 2 26B");
+    expect(el.textContent).toContain("Specialist");
+    expect(el.textContent).not.toMatch(/Mbps|Compact|Automatic|Continue|Skip|E4B/);
+    expect(writes()).toEqual([]);
+    await click(button(el, "Download"));
+    await settle(350);
+    expect(writes()).toEqual(["/api/models/large/download", "/api/models/helper/download"]);
+    expect(el.textContent).toContain("Add your first records");
   });
 
-  it("keeps the compact default on small Macs and lets you proceed without any download", async () => {
-    const { el, writes } = await setup(compact);
-    expect(el.querySelector(".ready-models")).toBeNull();
-    expect(el.querySelector(".ready-foot")?.textContent).toContain("6.8 GB");
-    await click(button(el, "Continue"));
-    expect(writes()).toHaveLength(0);
+  it("reuses another installed tier and downloads only the missing helper", async () => {
+    const { el, writes } = await setup(["other"]);
+    expect(el.textContent).not.toContain("MedGemma");
+    await click(button(el, "Download"));
+    expect(writes()).toEqual(["/api/models/helper/download"]);
   });
 
-  it("does not start a different download if saving the preference failed", async () => {
-    const { el, writes } = await setup("large", true);
-    await click(el.querySelectorAll<HTMLInputElement>(".ready-models input")[1]!);
-    await click(button(el, "Start download"));
-    expect(writes().map(c => c.path)).toEqual(["/api/settings"]);
+  it("skips setup when installed, handles a rejected finish and goes back to family", async () => {
+    const { el, onDone, writes } = await setup(["other", "helper"]);
+    await settle(350);
+    expect(el.textContent).toContain("Add your first records");
+    expect(el.textContent).toContain("Bring in a report");
+    expect(writes()).toEqual([]);
+    await click(button(el, "Skip for now"));
+    expect(onDone).not.toHaveBeenCalled();
+    expect(button(el, "Skip for now").disabled).toBe(false);
+    await click(button(el, "Back"));
+    expect(el.textContent).toContain("Elena");
+  });
+
+  it("offers a retry when the catalog is unreachable and starts no downloads", async () => {
+    const { el, writes } = await setup([], true);
+    await click(button(el, "Try again"));
+    expect(writes()).toEqual([]);
+    expect(el.textContent).not.toMatch(/Add your first records|Continue|Download/);
   });
 });

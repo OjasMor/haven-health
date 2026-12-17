@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from haven.api.deps import ERROR_RESPONSES, require_shell
 from haven.errors import BadRequest, Forbidden
+from haven.portal import check_kaiser_sign_in
 
 router = APIRouter(prefix="/api/portals", tags=["portals"], responses=ERROR_RESPONSES)
 
@@ -15,6 +16,7 @@ class Action(BaseModel):
     action: Literal["start", "confirm", "cancel", "sync", "disconnect"]
     nonce: str | None = None
     background: bool = False
+    check_availability: bool = False
 
 
 class NativeAction(BaseModel):
@@ -52,6 +54,8 @@ async def change(member_id: str, provider_id: str, body: Action, request: Reques
     elif not p:
         raise BadRequest("This provider is unavailable.")
     elif body.action == "start":
+        if body.check_availability and body.background and p.epic_registration:
+            await check_kaiser_sign_in(p, body.background)
         await c.begin(member_id, p, body.background)
     elif body.action == "cancel":
         c.cancel(member_id, provider_id, body.nonce)

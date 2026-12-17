@@ -1,13 +1,15 @@
 // The import tools are only needed on the last step of setup.
 import { useMemo, useState } from "react";
 import { useApp } from "../app/state";
-import { Button } from "../components/ui";
+import { errorWords, toApiError } from "../lib/hooks";
+import { Button, Notice } from "../components/ui";
 import { firstName } from "../lib/format";
 import { DropZone, ImportList, ImportNavContext, Review, SourceGuides, nextWaiting, type ImportNav } from "./AddRecord";
 
 export default function RecordsStep({ finish, back }: { finish: () => Promise<void>; back: () => void }) {
   const { members } = useApp();
   const me = members.find((m) => m.relation?.toLowerCase() === "me") ?? members[0];
+  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(0);
   // The router is not mounted during setup: the review opens here, and finishing it comes
@@ -50,12 +52,13 @@ export default function RecordsStep({ finish, back }: { finish: () => Promise<vo
     <div className="welcome-records">
       <h1>Add your first records</h1>
       <p className="welcome-lede">
-        Add an Apple Health export, a portal download, a lab report or a prescription photo. Check the person and the results before you rely on them.
+        Find your provider or see how to get a copy of your records.
       </p>
-      <DropZone memberId={me?.id ?? null} compact onImported={(n) => setCount((c) => c + n)} />
+      <SourceGuides member={me} onConnected={() => setCount(c => c + 1)} onImported={n => setCount(c => c + n)} />
+      <DropZone memberId={me?.id ?? null} onImported={(n) => setCount((c) => c + n)} />
       {/* Always: what was added earlier in setup (even before a restart) and still waits. */}
       <ImportList compact />
-      <SourceGuides />
+      {error && <Notice>{error}</Notice>}
       <div className="welcome-actions">
         <Button variant="quiet" onClick={back}>
           Back
@@ -66,7 +69,13 @@ export default function RecordsStep({ finish, back }: { finish: () => Promise<vo
           busy={busy}
           onClick={async () => {
             setBusy(true);
-            await finish();
+            setError("");
+            try {
+              await finish();
+            } catch (e) {
+              setError(errorWords(toApiError(e)));
+              setBusy(false);
+            }
           }}
         >
           {count ? "Open Haven" : "Skip for now"}

@@ -74,9 +74,9 @@ if (freshBase) {
     await p.getByRole("button", { name: "Continue" }).first().click();
     await p.waitForTimeout(500);
     await p.getByRole("button", { name: /Continue with just me/ }).click();
-    await both(p, "welcome-4-ready");
-    await p.getByRole("button", { name: "Continue", exact: true }).click();
-    await both(p, "welcome-5-records");
+    // Never start a real model download to take a screenshot.
+    await p.locator(".welcome-ready h1, .welcome-records h1").first().waitFor();
+    await both(p, await p.$(".welcome-records") ? "welcome-5-records" : "welcome-4-ready");
   } else {
     console.log("The fresh server is past Welcome; skipping those pictures.");
   }

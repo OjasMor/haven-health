@@ -36,8 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/OjasMor/haven-health/main/install.s
 ```
 
 Open **Haven** in Applications. This installs the app, runtime and public reference texts.
-Start with records, charts and the offline test library. You can add local medical answers
-during setup or later in Settings. No account, API key or subscription is required.
+Setup checks for existing models and downloads only what’s missing before you add records.
+No account, API key or subscription is required.
 
 - With a compatible Swift toolchain, the installer builds a native Mac app with iPhone transfers and a folder picker. Otherwise it opens the same local interface in your browser. Some document features require newer macOS versions or developer tools.
 - The source installer builds and signs the app locally. Source builds have no Apple notarization. If you already have the [Developer ID build](macos/README.md#updating-a-developer-id-build), add `--runtime-only` to update the local service and interface without replacing the app.
@@ -169,11 +169,11 @@ Never start, stop or change a medicine based on a Haven answer.
 
 ## What runs on your Mac
 
-**Automatic** chooses a Google MedGemma 2 model for your memory. **Compact** uses E4B.
+Haven picks a Google MedGemma 2 model for your Mac’s memory.
 These are approximate downloads for the main model, its vision component and the small
 helpers. The app, public references and any optional models use additional space.
 
-| Unified memory | Automatic choice | Approximate download |
+| Unified memory | Model | Approximate download |
 | --- | --- | ---: |
 | Under 24 GB | E4B Q4_K_M | 7 GB |
 | 24–47 GB | 26B Q4_K_M | 18 GB |
@@ -181,7 +181,7 @@ helpers. The app, public references and any optional models use additional space
 | 96 GB or more | 26B BF16 | 52 GB |
 
 To install with a model included, omit `-s -- --no-models` from the command above or
-replace `--no-models` with `--small` for Compact. The [measurements](docs/brain-eval.md)
+replace `--no-models` with `--small` for E4B. The [measurements](docs/brain-eval.md)
 come from one 64 GB Mac. Available memory, other apps and model choice affect speed.
 
 Haven runs the published medical models with [llama.cpp](https://github.com/ggml-org/llama.cpp).

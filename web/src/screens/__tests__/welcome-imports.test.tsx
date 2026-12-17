@@ -31,6 +31,7 @@ const lab = { id: "r1", member_id: "m1", kind: "lab", title: "LDL", value_num: 1
 
 async function toRecordsStep() {
   const calls = fakeServer([member("m1", "Elena Rivera", "Me")], (c) => {
+    if (c.path === "/api/models") return Response.json([{ id: "main", role: "doctor", state: "ready", recommended: true }]);
     if (c.path === "/api/imports" && c.method === "GET") return Response.json(IMPORTS);
     if (/^\/api\/imports\/(waiting|doc2|busy)$/.test(c.path) && c.method === "GET") return Response.json(IMPORTS.find((x) => c.path.endsWith(x.id)), { headers: { ETag: '"1"' } });
     if (c.path.startsWith("/api/records")) return Response.json({ items: [lab], next_cursor: null });

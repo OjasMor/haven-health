@@ -283,6 +283,12 @@ Labcorp's patient website is still called Labcorp Patient. Its phone app is now 
 
 ## Kaiser Permanente (kp.org)
 
+Search for **Kaiser** or **KP NCAL** on the records screen. The Kaiser guide lets
+you copy the [health summary address](https://healthy.kaiserpermanente.org/secure/medical-record/health-summary)
+and choose the ZIP directly. In the private pilot, **Connect** opens the separate
+lab sign-in flow. File imports work independently of that service.
+
+
 Kaiser Permanente runs on Epic, and much of kp.org now lives in a **MyChart** section. What you get: a `.zip` file named something like `HealthSummary` plus the date, containing a PDF and a summary file.
 
 1. Sign in at kp.org on a computer.

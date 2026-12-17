@@ -424,3 +424,30 @@ record per person; FHIR JSON/NDJSON; Apple Health (zip or unzipped folder, any l
 PDFs and photos; VA text; DICOM discs, folders and zips. **Kept but not read:** HTML-only
 exports, Word/Excel, unknown files, Health Connect's database. **Not read as records:**
 Medicare claims text and insurer EOBs (kept as documents or notes), encrypted imaging discs.
+
+### Additional record requests
+
+- [UCSF Health medical records](https://www.ucsfhealth.org/patients-visitors/medical-records)
+- [Stanford Health Care medical records](https://stanfordhealthcare.org/for-patients-visitors/medical-records.html)
+- [Sutter Health record requests](https://www.sutterhealth.org/en/patient-resources/my-health-online/help-center/care-and-clinical-questions)
+
+The record finder uses local copies of icons from the following official sites
+and app listings. Third-party marks belong to their respective owners. They
+identify sources and do not imply an affiliation or a working connection.
+
+[Health Connect for Android](https://play.google.com/store/apps/details?id=com.google.android.apps.healthdata),
+[apple-health](https://www.apple.com/ios/health/),
+[athena](https://www.athenahealth.com/),
+[ecw](https://apps.apple.com/us/app/healow/id595012291),
+[fmh](https://apps.apple.com/us/app/followmyhealth/id502147249),
+[kaiser](https://apps.apple.com/us/app/kaiser-permanente/id493390354),
+[labcorp](https://www.labcorp.com/),
+[meditech](https://ehr.meditech.com/),
+[mychart](https://www.mychart.org/),
+[nextgen](https://www.nextgen.com/),
+[oracle](https://www.oracle.com/health/),
+[quest](https://apps.apple.com/us/app/myquest-for-patients/id748920931),
+[stanford](https://stanfordhealthcare.org/),
+[sutter](https://www.sutterhealth.org/),
+[ucsf](https://www.ucsfhealth.org/),
+[va](https://www.va.gov/).

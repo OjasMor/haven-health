@@ -128,6 +128,50 @@ class Reconnect(Exception):
     """Stop polling until the patient reconnects."""
 
 
+# Kaiser NCAL can redirect an otherwise valid authorization to its generic 500
+# page. This check is only made at the user's explicit request to sign in.
+_KP_AUTH = "https://fhir.kp.org/service/ptnt_care/EpicEdiFhirRoutingSvc/v2014/esb-envlbl/326/oauth2/authorize"
+_KP_START = "https://healthy.kaiserpermanente.org/fhircn/Authentication/OAuth/Start"
+
+
+async def check_kaiser_sign_in(p: Portal, background: bool) -> None:
+    """Detect a known outage without consuming the real browser login or using a member session."""
+    if not p.callback_host or not _same_fhir_url(p.authorize, _KP_AUTH):
+        return
+    # Separate state and PKCE, never reused for the actual authentication.
+    start = p.login_url(secrets.token_urlsafe(32), secrets.token_urlsafe(64), background)
+
+    async def status(transport, address):
+        network.count_outbound()
+        response = await transport.handle_async_request(
+            httpx.Request("GET", address, headers={"Accept": "text/html,application/xhtml+xml"})
+        )
+        try:
+            return response.status_code, response.headers.get("location", "")
+        finally:
+            await response.aclose()
+
+    try:
+        async with asyncio.timeout(5), httpx.AsyncHTTPTransport(trust_env=False) as transport:
+            code, location = await status(transport, start)
+            # Only check this exact HTTPS handoff. Never follow arbitrary redirects,
+            # forward cookies, request a callback, or read the sign-in page contents.
+            target, _, query = location.partition("?")
+            # The production redirect includes the explicit default port.
+            allowed = (_KP_START, _KP_START.replace(".org/", ".org:443/"))
+            if (code in (302, 303) and query and len(location) <= 8192
+                    and any(_same_fhir_url(target, a) for a in allowed)):
+                code, _ = await status(transport, _KP_START + "?" + query)
+            if 500 <= code < 600:
+                raise Conflict(
+                    "Kaiser’s sign-in service is unavailable. You can import a health summary now or retry later.",
+                    code="portal_unavailable",
+                )
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+        # An inconclusive check should never prevent a normal browser sign-in.
+        return
+
+
 async def request(req: httpx.Request, *, token=False, registration=False):
     # A single transport exchange avoids redirect, cookie, proxy and URL logging
     # behavior of higher-level clients. Never include raw network errors in UI.

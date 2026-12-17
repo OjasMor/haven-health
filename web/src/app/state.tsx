@@ -41,6 +41,7 @@ interface AppState {
   setFocusId: (id: string | null) => void;
   focus: Member | undefined;
   models: ModelStatus[];
+  modelCheck: "pending" | "ready" | "error";
   /** The first-run download, summarised: null when nothing is downloading or missing. */
   download: DownloadSummary | null;
   refreshModels: () => Promise<void>;
@@ -82,14 +83,18 @@ export function useApp(): AppState {
 
 const FOCUS_KEY = "haven.focus";
 
-/** Models the first run should fetch: the recommended ones, else every main model that is
- * not a choice of quality (the server decides; see types ProposedModelStatus). */
+/** Reuse any installed doctor the runtime can use, even if the memory tier changed. */
+export function installed(m: ModelStatus) {
+  return m.state === "ready" || m.state === "loading" || m.state === "loaded";
+}
+
 export function recommendedModels(models: ModelStatus[]): ModelStatus[] {
-  const flagged = models.filter((m) => m.recommended);
-  if (flagged.length) return flagged;
-  const doctors = models.filter((m) => m.role === "doctor");
-  const have = doctors.find((m) => m.state !== "missing");
-  return have ? [have] : doctors.slice(0, 1);
+  const doctors = models.filter(m => m.role === "doctor");
+  const preferred = doctors.find(m => m.recommended);
+  const doctor = preferred && installed(preferred) ? preferred :
+    doctors.find(installed) ?? preferred ?? doctors[0];
+  if (!doctor) return [];
+  return [doctor, ...models.filter(m => m.role === "specialist" && m.recommended)];
 }
 
 export function summarise(models: ModelStatus[]): DownloadSummary | null {
@@ -123,6 +128,7 @@ export function AppProvider({ initialStatus, children }: { initialStatus: Status
   const [members, setMembers] = useState<Member[]>([]);
   const [membersLoaded, setMembersLoaded] = useState(false);
   const [focusId, setFocusIdState] = useState<string | null>(() => localStorage.getItem(FOCUS_KEY));
+  const [modelCheck, setModelCheck] = useState<AppState["modelCheck"]>("pending");
   const [models, setModels] = useState<ModelStatus[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [panel, setPanel] = useState<PanelTarget | null>(null);
@@ -152,8 +158,9 @@ export function AppProvider({ initialStatus, children }: { initialStatus: Status
   const refreshModels = useCallback(async () => {
     try {
       setModels((await api.models()) ?? []);
+      setModelCheck("ready");
     } catch {
-      // Settings → Advanced shows its own error; elsewhere the download summary just hides.
+      setModelCheck("error");
     }
   }, []);
 
@@ -261,6 +268,7 @@ export function AppProvider({ initialStatus, children }: { initialStatus: Status
       setFocusId,
       focus: members.find((m) => m.id === focusId),
       models,
+      modelCheck,
       download: summarise(models),
       refreshModels,
       toast,
@@ -273,7 +281,7 @@ export function AppProvider({ initialStatus, children }: { initialStatus: Status
       dataVersion,
       dataChanged,
     }),
-    [status, refreshStatus, settings, saveSettings, members, membersLoaded, refreshMembers, memberById, focusId, setFocusId, models, refreshModels, toast, toasts, dismissToast, panel, quickAdd, dataVersion, dataChanged],
+    [status, refreshStatus, settings, saveSettings, members, membersLoaded, refreshMembers, memberById, focusId, setFocusId, models, modelCheck, refreshModels, toast, toasts, dismissToast, panel, quickAdd, dataVersion, dataChanged],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

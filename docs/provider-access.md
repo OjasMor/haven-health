@@ -94,3 +94,23 @@ For other providers that support public-client refresh, omit `epic_registration`
 Haven checks every six hours while the Mac app is running, the profile is unlocked and consent is current. Missed checks resume when eligible. Closing Haven stops the worker. There is no always-on service or mobile background agent.
 
 The app uses [SMART standalone launch](https://hl7.org/fhir/smart-app-launch/app-launch.html), a system sign-in session for associated HTTPS domains, or a browser with a short-lived [loopback callback](https://www.rfc-editor.org/rfc/rfc8252.html) for local testing. Version 1 uses read scopes, version 2 uses read and search scopes. An authorization grants access to Patient and Observation data. Haven queries the laboratory category. The import is additive and reuses the FHIR mapper. It skips non-final entries, never removes a prior value automatically, and declines a check that exceeds 40 pages or 4,000 observations. A prior copy can remain after a correction. See [security and limits](security.md).
+
+## When sign-in fails before the member sees a login form
+
+Confirm both SMART discovery and R4 metadata with the production `Epic-Client-ID` header.
+A generic response may point to a different issuer. Follow [Epic’s discovery instructions](https://fhir.epic.com/Documentation?docId=oauth2)
+and the [published regional endpoint](https://open.epic.com/MyApps/Endpoints).
+An enabled key or a registration endpoint alone does not verify patient access.
+
+The private Northern California pilot checks for a server error only when the person
+asks to sign in. It uses a disposable PKCE challenge and follows at most one specific
+Kaiser HTTPS handoff, including its explicit default port. It sends no browser
+cookies, reads no response body and never redeems this check. A server error
+leaves the patient connection unopened. Retry runs the check again. The direct
+browser option starts normal signed authentication with fresh state and PKCE.
+Only a successful patient match and import establish a working connection.
+
+For a one-time copy, use [Kaiser’s health summary](https://healthy.kaiserpermanente.org/secure/medical-record/health-summary).
+Follow [Kaiser’s download instructions](https://healthy.kaiserpermanente.org/northern-california/support/help/medical-record/download-health-record)
+and choose the original ZIP in Haven. Verify the profile and review imported results.
+A summary may leave out historical results and does not enable ongoing sync.

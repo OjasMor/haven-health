@@ -244,9 +244,9 @@ export type PortalStatus = { portals: PortalConnection[]; invalid: boolean };
 export const api = {
   portals: (member: string, signal?: AbortSignal) =>
     request<PortalStatus>("GET", "/api/portals/" + enc(member), undefined, { signal }),
-  portalAction: (member: string, p: PortalConnection, action: PortalAction, background = false) =>
+  portalAction: (member: string, p: PortalConnection, action: PortalAction, background = false, checkAvailability = false) =>
     request<PortalStatus>("POST", "/api/portals/" + enc(member) + "/" + enc(p.id),
-      { action, background, nonce: p.pending }),
+      { action, background, nonce: p.pending, ...(checkAvailability && { check_availability: true }) }),
   // app
   status: (signal?: AbortSignal) => request<Status>("GET", "/api/status", undefined, { signal }),
   consent: (accepted: boolean) => request<ConsentResponse>("POST", "/api/consent", { accepted }),

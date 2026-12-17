@@ -4,7 +4,7 @@
 // steps, and the one thing that most often goes wrong.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GUIDES } from "../../lib/guides";
-import { button, click, fakeServer, member, mount } from "../../test/harness";
+import { button, click, fakeServer, member, mount, settle, type } from "../../test/harness";
 import { SourceGuides } from "../AddRecord";
 
 afterEach(() => {
@@ -13,7 +13,7 @@ afterEach(() => {
 
 describe("how to get your records", () => {
   it("gives every source a file, steps and the usual pitfall, in plain words", () => {
-    expect(GUIDES.map((g) => g.id)).toEqual(["apple-health", "android", "lab-csv", "lab-hl7", "mychart", "athena", "oracle", "ecw", "fmh", "nextgen", "meditech", "va", "quest", "labcorp", "kaiser", "imaging", "paper"]);
+    expect(GUIDES.map((g) => g.id)).toEqual(["apple-health", "android", "lab-csv", "lab-hl7", "mychart", "athena", "oracle", "ecw", "fmh", "nextgen", "meditech", "va", "quest", "labcorp", "kaiser", "imaging", "paper", "ucsf", "stanford", "sutter"]);
     for (const g of GUIDES) {
       expect(g.gets.length, g.id).toBeGreaterThan(10);
       expect(g.steps.length, g.id).toBeGreaterThanOrEqual(3);
@@ -23,6 +23,54 @@ describe("how to get your records", () => {
     }
     // Apple Health keeps one step per drawing (AppleHealthStep draws six).
     expect(GUIDES[0]!.steps).toHaveLength(6);
+  });
+
+  it("looks up regional aliases, hospitals and file types across the whole directory", async () => {
+    fakeServer([member("m1", "Maya Rivera", "Me")], () => undefined);
+    const { el } = await mount(<SourceGuides />);
+    const search = el.querySelector<HTMLInputElement>("#guide-search")!;
+    expect(el.querySelectorAll(".guide-tile")).toHaveLength(6);
+    await click(button(el, /Show all/));
+    expect(el.querySelectorAll("img.source-mark")).toHaveLength(16);
+    for (const [query, title] of [["KP NCAL", "Kaiser"], ["Kaiser Northern California", "Kaiser"], ["Palo Alto", "Stanford"], ["UCSF", "UCSF"], ["PDF", "Paper"], ["epic", "MyChart"]] as const) {
+      await type(search, query);
+      expect(el.querySelector(".guide-tiles")?.textContent).toContain(title);
+    }
+    await type(search, "unknown hospital");
+    expect(el.textContent).toContain("No matching guide");
+  });
+
+  it("checks sign-in only on request and keeps the ZIP route open during a Kaiser outage", async () => {
+    const me = member("m1", "Maya Rivera", "Me");
+    const postMessage = vi.fn();
+    vi.stubGlobal("webkit", { messageHandlers: { haven: { postMessage } } });
+    vi.stubGlobal("havenShell", { portalSignIn: true });
+    const calls = fakeServer([me], c => {
+      if (c.path === "/api/portals/m1") return Response.json({ portals: [{
+        id: "example", name: "Kaiser Permanente Northern California", host: "fhir.kp.org",
+        native_callback: true, offline: true, device_registration: true,
+      }] });
+      if (c.path === "/api/portals/m1/example") return Response.json({
+        error: { code: "portal_unavailable", message: "Kaiser is unavailable." },
+      }, { status: 409 });
+      return undefined;
+    });
+    const { el } = await mount(<SourceGuides member={me} />);
+    await type(el.querySelector<HTMLInputElement>("#guide-search")!, "kp ncal");
+    await click(button(el, "Connect"));
+    expect(button(el, "Sign in with provider").disabled).toBe(true);
+    expect(calls.some(c => c.method === "POST")).toBe(false);
+    await click(el.querySelector<HTMLInputElement>(".portal input")!);
+    await click(button(el, "Sign in with provider"));
+    await settle(50);
+    expect(calls.find(c => c.method === "POST")?.body).toMatchObject({
+      action: "start", background: true, check_availability: true,
+    });
+    expect(el.textContent).toContain("Retry sign-in");
+    expect(postMessage).not.toHaveBeenCalled();
+    await click(button(el, "Import Kaiser ZIP"));
+    expect(document.body.textContent).toContain("Copy address");
+    expect(document.body.textContent).toContain("Choose files");
   });
 
   it("distinguishes the Android preview from Google’s backup", async () => {

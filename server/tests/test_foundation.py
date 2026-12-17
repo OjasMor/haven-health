@@ -151,7 +151,17 @@ def test_consent_round_trip(client: TestClient) -> None:
     _is_error(r.json(), "invalid_request")
 
 
-def test_onboarding_round_trip(client: TestClient) -> None:
+def test_onboarding_round_trip(client: TestClient, fake_models: FakeModelManager) -> None:
+    assert client.post("/api/onboarding", json={"done": True}).status_code == 409
+    assert not client.get("/api/status").json()["onboarding_done"]
+    for model in fake_models.status():
+        if model.role == "specialist" and model.recommended:
+            fake_models._set(model.id, state="ready")
+        if model.role == "doctor":
+            fake_models._set(model.id, state="missing")
+    assert client.post("/api/onboarding", json={"done": True}).status_code == 409
+    alternate = next(m for m in fake_models.status() if m.role == "doctor" and not m.recommended)
+    fake_models._set(alternate.id, state="loaded")
     assert client.post("/api/onboarding", json={"done": True}).json()["onboarding_done"] is True
     assert client.get("/api/status").json()["onboarding_done"] is True
     assert client.post("/api/onboarding", json={"done": False}).json()["onboarding_done"] is False

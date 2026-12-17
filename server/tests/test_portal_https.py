@@ -4,6 +4,7 @@ import hashlib
 import json
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -154,3 +155,54 @@ def test_only_dns_hosts_are_accepted():
                   "alias@login.example.org", "login.example.org?override=x", "a..org", "ftp://a.org"):
         with pytest.raises(ValueError):
             portal.Portal(**{**CONFIG, "callback_host": value})
+
+
+@pytest.mark.parametrize("location,expected", [
+    (portal._KP_START + "?state=private", 2),
+    (portal._KP_START.replace(".org/", ".org:443/") + "?state=private", 2),
+    (portal._KP_START.replace(".org/", ".org:444/") + "?state=private", 1),
+    (portal._KP_START.replace(".org/", ".org.example.com/") + "?state=private", 1),
+    (portal._KP_START + "/other?state=private", 1),
+    ("https://connect.example.org/callback/clinic-one?code=private", 1),
+])
+async def test_kaiser_outage_check_is_anonymous_and_pinned(monkeypatch, caplog, location, expected):
+    p = portal.Portal(**{**CONFIG, "authorize": portal._KP_AUTH.replace("fhir.kp.org", "FHIR.KP.ORG")})
+    calls = []
+
+    async def respond(self, request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(302, headers={"Location": location, "Set-Cookie": "session=private"})
+        return httpx.Response(500, text="Never display provider content")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    await portal.check_kaiser_sign_in(portal.Portal(**CONFIG), True)
+    assert not calls
+    if expected == 2:
+        with pytest.raises(Conflict) as err:
+            await portal.check_kaiser_sign_in(p, True)
+        assert err.value.code == "portal_unavailable"
+        assert "private" not in str(err.value) and "Never display" not in str(err.value)
+    else:
+        await portal.check_kaiser_sign_in(p, True)
+    assert len(calls) == expected
+    assert all(r.method == "GET" and "cookie" not in r.headers and "authorization" not in r.headers for r in calls)
+    assert calls[0].url.params["code_challenge_method"] == "S256"
+    assert calls[0].url.params["state"] not in caplog.text and "private" not in caplog.text
+
+
+async def test_kaiser_check_stops_before_sign_in_and_uses_independent_pkce(monkeypatch):
+    p = portal.Portal(**{**CONFIG, "authorize": portal._KP_AUTH})
+    calls = []
+
+    async def respond(self, request):
+        calls.append(request)
+        return httpx.Response(302, headers={"Location": portal._KP_START + "?state=test"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    await portal.check_kaiser_sign_in(p, True)
+    assert len(calls) == 2
+    login = portal.NativeLogin(p, True)
+    assert login.state != calls[0].url.params["state"]
+    assert login.verifier not in str(calls[0].url)
+    assert parse_qs(urlsplit(login.login).query)["code_challenge"][0] != calls[0].url.params["code_challenge"]

@@ -4,12 +4,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Member, Status } from "../api/types";
-import { summarise, useApp } from "../app/state";
+import { installed, recommendedModels, useApp } from "../app/state";
 import { Avatar } from "../components/Avatar";
 import { LabExample } from "../components/LabExample";
 import { Icon } from "../components/Icon";
 import { Button, Notice, Progress } from "../components/ui";
-import { ageLabel, durationLabel, relationLabel } from "../lib/format";
+import { ageLabel, relationLabel } from "../lib/format";
 import { errorWords, toApiError } from "../lib/hooks";
 import { closeSample, openSample, supportsSource } from "../lib/shell";
 import { MemberForm } from "./Family";
@@ -27,11 +27,12 @@ const STEP_NAMES: { [K in Step]: string } = {
   records: "First records",
 };
 
-function Steps({ step }: { step: Step }) {
-  const i = STEPS.indexOf(step);
+function Steps({ step, ready }: { step: Step; ready: boolean }) {
+  const steps = ready ? STEPS.filter(s => s !== "ready") : STEPS;
+  const i = steps.indexOf(step);
   return (
-    <ol className="welcome-steps" aria-label={`Step ${i + 1} of ${STEPS.length}: ${STEP_NAMES[step]}`}>
-      {STEPS.map((s, j) => (
+    <ol className="welcome-steps" aria-label={`Step ${i + 1} of ${steps.length}: ${STEP_NAMES[step]}`}>
+      {steps.map((s, j) => (
         <li key={s} className={j === i ? "on" : j < i ? "done" : ""} aria-hidden="true" />
       ))}
     </ol>
@@ -223,150 +224,67 @@ function FamilyStep({ next, back }: { next: () => void; back: () => void }) {
   );
 }
 
-function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
-  const { download, models, refreshModels, status, settings, saveSettings } = useApp();
-  const [compact, setCompact] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const main = models.find((m) => m.role === "doctor" && download?.ids.includes(m.id));
-  const small = models.find((m) => m.id === "medgemma-2-e4b-q4_k_m");
-  // Preview either plan locally. Only an explicit download changes the model
-  // preference. Keep the same specialist helpers in both totals.
-  const canChoose = download?.state === "missing" && !!settings && (!settings.doctor_model || starting) &&
-    main && small && small.size_gb < main.size_gb && small.state === "missing";
-  const smaller = canChoose ? summarise(models.map((m) =>
-    m.role === "doctor" ? { ...m, recommended: m.id === small.id } : m,
-  )) : null;
-  const d = compact && smaller ? smaller : download;
-  const chosen = compact && smaller ? small : main;
-  const [error, setError] = useState<string | null>(null);
-  const [rate, setRate] = useState<number | null>(null); // GB per second, measured here
-  const lastRef = useRef<{ t: number; gb: number } | null>(null);
-
+function ReadyStep({ back }: { back: () => void }) {
+  const { download, models, modelCheck, refreshModels } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const missing = recommendedModels(models).filter(m => !installed(m));
+  const running = download?.state === "downloading";
+  const checked = modelCheck === "ready" && download;
+  // Also pick up completion if the local event stream was interrupted.
   useEffect(() => {
-    if (!download || download.state !== "downloading") {
-      lastRef.current = null;
-      return;
-    }
-    const nowT = performance.now();
-    const last = lastRef.current;
-    if (last && nowT - last.t > 900) {
-      const r = (download.doneGb - last.gb) / ((nowT - last.t) / 1000);
-      if (r > 0) setRate((prev) => (prev ? prev * 0.7 + r * 0.3 : r));
-      lastRef.current = { t: nowT, gb: download.doneGb };
-    } else if (!last) lastRef.current = { t: nowT, gb: download.doneGb };
-  }, [download]);
+    if (!running) return;
+    const timer = window.setInterval(refreshModels, 5000);
+    return () => clearInterval(timer);
+  }, [running, refreshModels]);
 
-  const start = async () => {
-    if (!d || starting) return;
-    setStarting(true);
-    setError(null);
+  const handleDownload = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
     try {
-      if (compact && smaller && small) {
-        await saveSettings({ doctor_model: small.id });
-      }
-      for (const id of d.ids) {
-        const m = models.find((x) => x.id === id);
-        if (m && (m.state === "missing" || m.state === "error")) await api.downloadModel(id);
+      if (checked) {
+        for (const m of missing) {
+          if (running && m.state === "downloading") await api.cancelModel(m.id);
+          if (!running && (m.state === "missing" || m.state === "error")) await api.downloadModel(m.id);
+        }
       }
     } catch (e) {
       setError(errorWords(toApiError(e)));
     } finally {
       await refreshModels();
-      setStarting(false);
+      setBusy(false);
     }
   };
-  const pause = async () => {
-    for (const id of download?.ids ?? []) {
-      const m = models.find((x) => x.id === id);
-      if (m?.state === "downloading") await api.cancelModel(id).catch(() => {});
-    }
-    await refreshModels();
-  };
 
-  const pct = Math.round((d?.progress ?? 0) * 100);
-  const leftGb = d ? Math.max(0, d.totalGb - d.doneGb) : 0;
-  // Runtime messages read like "12.3 of 51.7 GB · about 13 minutes left"; the card already
-  // shows the totals, so keep only the time.
-  const fromServer = /about (.+? left)/i.exec(d?.message ?? "")?.[1];
-  const eta = fromServer ? `About ${fromServer}` : rate ? durationLabel(leftGb / rate) + " left" : null;
-
+  if (modelCheck === "pending") return <p role="status">Checking this Mac for models…</p>;
+  const retry = !checked || download.state === "error";
   return (
     <div className="welcome-ready">
-      <h1>{d?.state === "done" ? "Haven is ready" : d?.state === "missing" ? "Add local answers" : "Getting Haven ready"}</h1>
-      <p className="welcome-lede">
-        {d?.state === "done"
-          ? "MedGemma is on this Mac. You can ask questions about your records even when you’re offline."
-          : "Compare results, read guides and prepare reports right away. Download MedGemma for private conversations and help reading documents on this Mac."}
-      </p>
-      {!d ? (
-        <Notice>Haven could not check what it needs to download. You can continue and try again from Settings.</Notice>
-      ) : (
-        <div className="ready-card">
-          {smaller && download && main && small ? (
-            <fieldset className="ready-models" disabled={starting}>
-              <legend>Choose a download for this {status.memory_gb.toFixed(0)} GB Mac</legend>
+      <h1>{checked ? "Set up local answers" : "Check installed models"}</h1>
+      {checked ? <>
+        <p className="welcome-lede">Haven uses these models on your Mac to read records and answer questions privately.</p>
+        <ul className="ready-card" aria-label="Models to download">
+          {missing.map(m => (
+            <li key={m.id}>
               <div>
-                {[{ model: main, plan: download, label: "Automatic" }, { model: small, plan: smaller, label: "Compact" }].map(({ model, plan, label }) => (
-                  <label key={model.id} className={chosen?.id === model.id ? "chosen" : ""}>
-                    <input type="radio" name="model" checked={chosen?.id === model.id} onChange={() => { setCompact(model.id === small.id); setError(null); }} />
-                    <strong>{label}</strong>
-                    <span className="num">{(plan.totalGb - plan.doneGb).toFixed(1)} GB</span>
-                    <span className="soft">{model.name.split(" (")[0]}</span>
-                  </label>
-                ))}
+                <strong>{m.name.split(" (")[0]}</strong>
+                <span className="soft small">{m.role === "doctor" ? "Answers questions and reads reports" : m.label}</span>
               </div>
-            </fieldset>
-          ) : chosen ? <strong>{chosen.name}</strong> : null}
-          {d.state === "missing" ? null : <>
-          <div className="ready-numbers">
-            <span className="ready-pct num">{d.state === "done" ? "Done" : `${pct}%`}</span>
-            <span className="soft">
-              {d.state === "done"
-                ? `${d.totalGb.toFixed(1)} GB, all on this Mac`
-                : `${d.doneGb.toFixed(1)} of ${d.totalGb.toFixed(1)} GB`}
-            </span>
-          </div>
-          <Progress value={d.progress} label="Download progress" />
-          </>}
-          <div className="ready-foot">
-            <span className="soft">
-              {d.state === "downloading"
-                ? eta ?? "Working out how long this will take…"
-                : d.state === "paused"
-                  ? "Paused. It will pick up where it left off."
-                  : d.state === "error"
-                    ? d.message ?? "The download stopped. Check the internet connection and try again."
-                    : d.state === "done"
-                      ? "You will not need to do this again."
-                      : `${leftGb.toFixed(1)} GB${d.ids.length > 1 ? " including specialist models" : ""}. ${durationLabel((leftGb * 1e9) / 12.5e6)} at 100 Mbps.`}
-            </span>
-            {d.state === "downloading" ? (
-              <Button size="sm" variant="quiet" icon="pause" onClick={pause}>
-                Pause
-              </Button>
-            ) : d.state === "paused" || d.state === "missing" || d.state === "error" ? (
-              <Button size="sm" variant={d.state === "missing" ? "primary" : "secondary"} icon={d.state === "missing" ? "download" : "play"} busy={starting} onClick={start}>
-                {d.state === "missing" ? "Start download" : d.state === "error" ? "Try again" : "Resume"}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      )}
-      {error ? <Notice>{error}</Notice> : null}
-      {d && d.state !== "done" ? (
-        <p className="ready-meanwhile">
-          <Icon name="checkCircle" size={16} />
-          {d.state === "downloading"
-            ? "You can add records while the download runs. Ask Haven will be ready when it finishes."
-            : "Continue with records only, or start the download now. You can add answers later in Settings."}
-        </p>
-      ) : null}
+              <span className="num soft">{m.state === "downloading" ? Math.floor(m.progress * 100) + "%" :
+                m.size_gb < 0.1 ? "Under 100 MB" : m.size_gb < 1 ? Math.round(m.size_gb * 1000) + " MB" : m.size_gb.toFixed(1) + " GB"}</span>
+            </li>
+          ))}
+        </ul>
+        {(running || download.state === "paused") && <Progress value={download.progress} label="Download progress" />}
+        {download.state === "error" && <Notice>{download.message || "The download stopped. Check your connection and try again."}</Notice>}
+      </> : <Notice>Haven couldn’t check the models on this Mac. Try again to continue.</Notice>}
+      {error && <Notice>{error}</Notice>}
       <div className="welcome-actions">
-        <Button variant="quiet" onClick={back}>
-          Back
-        </Button>
-        <Button variant="primary" size="lg" onClick={next}>
-          Continue
+        <Button variant="quiet" onClick={back}>Back</Button>
+        <Button variant="primary" size="lg" busy={busy} onClick={handleDownload}
+          icon={running ? "pause" : download?.state === "paused" ? "play" : "download"}>
+          {retry ? "Try again" : running ? "Pause" : download.state === "paused" ? "Resume" : "Download"}
         </Button>
       </div>
     </div>
@@ -374,8 +292,10 @@ function ReadyStep({ next, back }: { next: () => void; back: () => void }) {
 }
 
 export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
-  const { status, membersLoaded, members } = useApp();
-  const [step, setStep] = useState<Step>(status.consent_accepted ? "family" : "promise");
+  const { status, membersLoaded, members, modelCheck, download, refreshModels } = useApp();
+  const ready = modelCheck === "ready" && download?.state === "done";
+  const [requested, setStep] = useState<Step>(status.consent_accepted ? "family" : "promise");
+  const step = requested === "ready" && ready ? "records" : requested;
   const go = (s: Step) => {
     setStep(s);
     document.querySelector(".welcome")?.scrollTo({ top: 0 });
@@ -391,8 +311,9 @@ export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
     try {
       const s = await api.onboarding(true);
       onDone(s);
-    } catch {
-      onDone({ ...status, consent_accepted: true, onboarding_done: true });
+    } catch (error) {
+      await refreshModels();
+      throw error;
     }
   };
 
@@ -412,15 +333,15 @@ export function Welcome({ onDone }: { onDone: (s: Status) => void }) {
     <div className="welcome">
       <div className="welcome-top" aria-hidden="true" />
       <div className={`welcome-inner welcome-${step}`}>
-        {step !== "promise" ? <Steps step={step} /> : null}
+        {step !== "promise" ? <Steps step={step} ready={ready} /> : null}
         <div className="welcome-step" key={step}>
           {step === "promise" ? <Introduction next={() => go("agreement")} /> : null}
           {step === "agreement" ? <Agreement next={() => go("family")} back={() => go("promise")} /> : null}
           {step === "family" ? <FamilyStep next={() => go("ready")} back={() => go("agreement")} /> : null}
-          {step === "ready" ? <ReadyStep next={() => go("records")} back={() => go("family")} /> : null}
+          {step === "ready" ? <ReadyStep back={() => go("family")} /> : null}
           {step === "records" && (
             <Suspense fallback={<div role="status" className="screen-loading">Opening import tools…</div>}>
-              <RecordsStep finish={finish} back={() => go("ready")} />
+              <RecordsStep finish={finish} back={() => go("family")} />
             </Suspense>
           )}
         </div>

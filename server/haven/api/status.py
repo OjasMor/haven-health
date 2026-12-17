@@ -28,7 +28,7 @@ from haven.contracts import (
     VaultUsage,
     now_iso,
 )
-from haven.errors import BadRequest, MemberLocked
+from haven.errors import BadRequest, Conflict, MemberLocked
 
 router = APIRouter(prefix="/api", tags=["app"], responses=ERROR_RESPONSES)
 
@@ -77,6 +77,14 @@ def post_consent(body: ConsentRequest, request: Request) -> ConsentResponse:
 @router.post("/onboarding", response_model=Status)
 def post_onboarding(body: OnboardingRequest, request: Request) -> Status:
     """Mark the Welcome flow finished (or not, to show it again)."""
+    if body.done and not request.app.state.sample and _get_meta(request, "onboarding_done") != "1":
+        manager = services(request).models
+        models = manager.status() if manager is not None else []
+        installed = {"ready", "loading", "loaded"}
+        if not any(m.role == "doctor" and m.state in installed for m in models) or any(
+            m.role == "specialist" and m.recommended and m.state not in installed for m in models
+        ):
+            raise Conflict("Finish downloading Haven’s models to continue.", code="models_required")
     _set_meta(request, "onboarding_done", "1" if body.done else None)
     return get_status(request)
 

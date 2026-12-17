@@ -20,7 +20,7 @@ export const GUIDES: Guide[] = [
   {
     id: "apple-health",
     title: "Apple Health",
-    short: "Clinic records and measurements from iPhone",
+    short: "Records from your iPhone",
     icon: "apple",
     gets: "One .zip file of your Health data, usually called export.zip. It may include records from connected clinics and sensitive data beyond your lab results.",
     illustrated: true,
@@ -40,8 +40,8 @@ export const GUIDES: Guide[] = [
   },
   {
     id: "android",
-    title: "Android",
-    short: "Lab reports and Health Connect",
+    title: "Health Connect",
+    short: "Lab results from Android",
     icon: "iphone",
     gets: "A report from your clinic or an encrypted Haven.zip with just the lab results you chose on Android.",
     steps: [
@@ -95,7 +95,7 @@ export const GUIDES: Guide[] = [
   {
     id: "mychart",
     title: "MyChart",
-    short: "Most large hospitals and health systems (Epic)",
+    short: "Epic patient portal",
     icon: "portal",
     gets: "A .zip file, often named HealthSummary with a date. Inside are your clinical documents and a PDF summary. Haven reads the .zip as it is.",
     steps: [
@@ -258,7 +258,7 @@ export const GUIDES: Guide[] = [
   {
     id: "kaiser",
     title: "Kaiser Permanente",
-    short: "Health summary from kp.org",
+    short: "Summary from kp.org",
     icon: "portal",
     gets: "A .zip named HealthSummary and the date, for example HealthSummary_Mar_14_2026.zip, with a PDF and a summary file. It is a summary, not your full chart.",
     steps: [
@@ -309,4 +309,67 @@ export const GUIDES: Guide[] = [
     pitfall: "Shadows, glare and a tilted page are the usual reasons a photo reads poorly. Retake it flat, in even light, with the whole page in view.",
     notes: ["A scanned multi-page letter works best as one PDF."],
   },
+  {
+    id: "ucsf",
+    title: "UCSF Health",
+    short: "MyChart record request",
+    icon: "portal",
+    gets: "A copy of your records from UCSF Health.",
+    steps: [
+      "Sign in to UCSF MyChart. Open Menu, then Sharing Hub.",
+      "Choose Yourself, then Request a copy of your medical record.",
+      "Select the records and dates you need. Submit the request.",
+      "When the records are ready, download the report and choose the file in Haven.",
+    ],
+    pitfall: "If the Sharing Hub is missing in the app, open UCSF MyChart in a browser.",
+    notes: [],
+  },
+  {
+    id: "stanford",
+    title: "Stanford Health Care",
+    short: "MyHealth record request",
+    icon: "portal",
+    gets: "A copy of your Stanford Health Care medical records.",
+    steps: [
+      "Open Stanford Health Care MyHealth in a web browser and sign in.",
+      "Go to My Medical Records and select Request Records.",
+      "Choose the records you need and submit your request.",
+      "When the report arrives, save the PDF and choose it in Haven.",
+    ],
+    pitfall: "If you cannot find Request Records on your phone, use the MyHealth website on your Mac.",
+    notes: [],
+  },
+  {
+    id: "sutter",
+    title: "Sutter Health",
+    short: "My Health Online reports",
+    icon: "portal",
+    gets: "An electronic copy of the requested records as a PDF.",
+    steps: [
+      "Open Medical Records on the Sutter Health website and start an online request.",
+      "Request electronic delivery through My Health Online.",
+      "When Sutter tells you the file is ready, open Requested Records in My Health Online.",
+      "Save the PDF and choose it in Haven.",
+    ],
+    pitfall: "Start the request on Sutter’s website. Requested Records in My Health Online is where you pick up the finished file.",
+    notes: [],
+  },
 ];
+
+const aliases: Record<string, string> = {
+  kaiser: "KP kp.org northern california CA bay area NorCal NCAL",
+  mychart: "Epic My Chart hospital",
+  oracle: "Cerner HealtheLife",
+  ucsf: "University of California San Francisco hospital bay area",
+  stanford: "Palo Alto bay area my health",
+  sutter: "MHO bay area",
+  paper: "PDF photo scan image",
+  "apple-health": "iOS iPhone export.zip",
+  "lab-csv": "laboratory lab results blood test",
+};
+
+export function matchesSource(query: string, id: string, ...words: string[]) {
+  const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const haystack = normalize([id, aliases[id], ...words].join(" "));
+  return normalize(query).split(" ").every(token => haystack.includes(token));
+}

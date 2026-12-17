@@ -355,7 +355,7 @@ function Below({ memberId, series }: { memberId: string; series: LabSeries[] }) 
           <div>
             <button type="button" onClick={() => navigate("/add", { member: memberId })}>
               <Icon name="records" size={22} />
-              <span><strong>Bring in a report</strong><span>Use a PDF, lab spreadsheet, photo or patient portal download.</span></span>
+              <span><strong>Bring in a report</strong><span>Find your provider, get a download guide or add a file.</span></span>
               <Icon name="chevronRight" size={17} />
             </button>
             <button type="button" onClick={() => openQuickAdd({ kind: "measurement", memberId })}>
